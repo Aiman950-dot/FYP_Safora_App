@@ -14,6 +14,7 @@ export interface IUserSettingsDoc extends Document {
   emergencyCall: boolean
   language: string
   locationSharing: boolean
+  speedLimit: number
 }
 
 const UserSettingsSchema = new Schema<IUserSettingsDoc>(
@@ -31,6 +32,7 @@ const UserSettingsSchema = new Schema<IUserSettingsDoc>(
     emergencyCall: { type: Boolean, default: false },
     language: { type: String, default: 'en' },
     locationSharing: { type: Boolean, default: false },
+    speedLimit: { type: Number, default: 80 },
   },
   { timestamps: true }
 )

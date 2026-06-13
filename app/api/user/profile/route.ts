@@ -36,8 +36,12 @@ export async function PUT(req: NextRequest) {
     const user = await User.findByIdAndUpdate(
       authUser.id,
       { $set: parsed.data },
-      { new: true }
+      { returnDocument: 'after' }
     ).select('-password -otp -otpExpiry -resetToken -resetTokenExpiry')
+
+    if (!user) {
+      return NextResponse.json({ success: false, error: 'User not found' }, { status: 404 })
+    }
 
     return NextResponse.json({ success: true, data: user })
   } catch (error: unknown) {

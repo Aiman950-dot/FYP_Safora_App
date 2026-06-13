@@ -19,10 +19,14 @@ export async function POST(req: NextRequest) {
     const user = await User.findByIdAndUpdate(
       authUser.id,
       { profileImage: imageUrl },
-      { new: true }
+      { returnDocument: 'after' }
     ).select('-password -otp -otpExpiry -resetToken -resetTokenExpiry')
 
-    return NextResponse.json({ success: true, data: { profileImage: user?.profileImage } })
+    if (!user) {
+      return NextResponse.json({ success: false, error: 'User not found' }, { status: 404 })
+    }
+
+    return NextResponse.json({ success: true, data: { profileImage: user.profileImage } })
   } catch (error: unknown) {
     if (error instanceof Error && error.message === 'Unauthorized') {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })

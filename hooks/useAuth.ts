@@ -10,7 +10,7 @@ export function useAuth() {
 
   const signup = async (name: string, email: string, password: string) => {
     setError('')
-    const res = await post<{ email: string; message: string }>('/api/auth/signup', { name, email, password })
+    const res = await post<{ email: string; message: string; requireOTP: boolean }>('/api/auth/signup', { name, email, password })
     if (!res.success) {
       setError(res.error || 'Signup failed')
       return null
@@ -26,6 +26,10 @@ export function useAuth() {
       redirect: false,
     })
     if (result?.error) {
+      if (result.error.includes('EMAIL_NOT_VERIFIED')) {
+        setError('Please verify your email before signing in. Check your inbox for the code.')
+        return false
+      }
       setError('Invalid email or password')
       return false
     }
@@ -43,7 +47,10 @@ export function useAuth() {
   }
 
   const resendOTP = async (email: string) => {
-    const res = await post<{ message: string }>('/api/auth/resend-otp', { email })
+    const res = await post<{ message: string; otp?: string }>('/api/auth/resend-otp', { email })
+    if (res.success && res.data?.otp) {
+      return res.data.otp
+    }
     return res.success
   }
 
@@ -71,5 +78,16 @@ export function useAuth() {
     await signOut({ redirect: false })
   }
 
-  return { signup, signin, verifyOTP, resendOTP, forgotPassword, resetPassword, logout, loading, error, setError }
+  const deleteAccount = async () => {
+    const res = await fetch('/api/user/delete', { method: 'DELETE' })
+    const json = await res.json().catch(() => ({ success: false }))
+    if (json.success) {
+      await signOut({ redirect: false })
+      return true
+    }
+    setError(json.error || 'Could not delete account')
+    return false
+  }
+
+  return { signup, signin, verifyOTP, resendOTP, forgotPassword, resetPassword, logout, deleteAccount, loading, error, setError }
 }

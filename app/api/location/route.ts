@@ -14,12 +14,25 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: 'lat and lng required' }, { status: 400 })
     }
 
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      return NextResponse.json({ success: false, error: 'Invalid coordinates' }, { status: 400 })
+    }
+
     await connectDB()
 
+    // Keep only the most recent N points so the doc doesn't grow unbounded.
+    const MAX_TRIP_LOCATIONS = 500
     const trip = await Trip.findOneAndUpdate(
       { userId: user.id, status: 'active' },
-      { $push: { locations: { lat, lng, timestamp: new Date() } } },
-      { new: true }
+      {
+        $push: {
+          locations: {
+            $each: [{ lat, lng, timestamp: new Date() }],
+            $slice: -MAX_TRIP_LOCATIONS,
+          },
+        },
+      },
+      { returnDocument: 'after' }
     )
 
     return NextResponse.json({

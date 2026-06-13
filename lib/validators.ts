@@ -1,9 +1,16 @@
 import { z } from 'zod'
 
+// Shared strong-password rule: 8+ chars with at least one letter and one number.
+export const strongPassword = z
+  .string()
+  .min(8, 'Password must be at least 8 characters')
+  .regex(/[A-Za-z]/, 'Password must contain at least one letter')
+  .regex(/[0-9]/, 'Password must contain at least one number')
+
 export const signupSchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters'),
   email: z.string().email('Invalid email address'),
-  password: z.string().min(6, 'Password must be at least 6 characters'),
+  password: strongPassword,
 })
 
 export const signinSchema = z.object({
@@ -13,7 +20,7 @@ export const signinSchema = z.object({
 
 export const otpSchema = z.object({
   email: z.string().email(),
-  otp: z.string().length(6, 'OTP must be 6 digits'),
+  otp: z.string().regex(/^\d{6}$/, 'OTP must be 6 digits'),
 })
 
 export const forgotPasswordSchema = z.object({
@@ -22,12 +29,12 @@ export const forgotPasswordSchema = z.object({
 
 export const resetPasswordSchema = z.object({
   token: z.string().min(1),
-  password: z.string().min(6, 'Password must be at least 6 characters'),
+  password: strongPassword,
 })
 
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1),
-  newPassword: z.string().min(6, 'New password must be at least 6 characters'),
+  newPassword: strongPassword,
 })
 
 export const profileUpdateSchema = z.object({
@@ -38,7 +45,7 @@ export const profileUpdateSchema = z.object({
 
 export const contactSchema = z.object({
   name: z.string().min(1, 'Name is required'),
-  phone: z.string().min(7, 'Valid phone number required'),
+  phone: z.string().regex(/^\+?[0-9]{7,15}$/, 'Valid phone number required (7-15 digits, optional + prefix)'),
   relationship: z.string().optional(),
   avatar: z.string().optional(),
   priority: z.number().optional(),
@@ -86,4 +93,5 @@ export const settingsSchema = z.object({
   emergencyCall: z.boolean().optional(),
   language: z.string().optional(),
   locationSharing: z.boolean().optional(),
+  speedLimit: z.number().min(20).max(200).optional(),
 })

@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
+import 'leaflet/dist/leaflet.css'
 import {
   ArrowLeft, Shield, Zap, Coffee, MapPin, Navigation, Share2,
   HelpCircle, Info, Globe, Lock, Eye, EyeOff, CheckCircle2,
@@ -16,12 +17,7 @@ import type { IEmergencyContact, IUserSettings } from '@/types'
 
 type Nav = (s: string) => void
 
-const pageAnim = {
-  initial: { opacity: 0, x: 60 },
-  animate: { opacity: 1, x: 0 },
-  exit: { opacity: 0, x: -60 },
-  transition: { duration: 0.35 },
-}
+const pageAnim = {}
 
 /* ============================================================
    1. ONBOARDING (3 slides)
@@ -151,7 +147,6 @@ export function OTPScreen({ nav, email, onVerify, onResend, error, loading }: { 
       await onResend()
     }
     setTimer(30)
-    setOtp(['', '', '', '', '', ''])
   }
 
   return (
@@ -227,7 +222,14 @@ export function OTPScreen({ nav, email, onVerify, onResend, error, loading }: { 
 export function TripSummaryScreen({ nav, trips }: { nav: Nav; trips?: any[] }) {
   const lastTrip = trips?.filter(t => t.status === 'completed')[0]
 
-  const safetyScore = lastTrip?.safetyScore ?? 88
+  // Calculate safety score from trip data if not already set
+  const calcScore = lastTrip ? (() => {
+    let score = 100
+    if (lastTrip.topSpeed > 120) score -= 20
+    else if (lastTrip.topSpeed > 80) score -= Math.round((lastTrip.topSpeed - 80) * 0.3)
+    return Math.max(0, Math.min(100, lastTrip.safetyScore > 0 ? lastTrip.safetyScore : score))
+  })() : 0
+  const safetyScore = lastTrip ? calcScore : 0
   const distance = lastTrip?.distance ?? 0
   const topSpeed = lastTrip?.topSpeed ?? 0
   const avgSpeed = lastTrip?.avgSpeed ?? 0
@@ -335,6 +337,16 @@ export function AIChatScreen({ nav }: { nav: Nav }) {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, isTyping])
 
+  const clearHistory = async () => {
+    if (!confirm('Clear all chat history? This cannot be undone.')) return
+    try {
+      await fetch('/api/chat', { method: 'DELETE' })
+    } catch { /* silent */ }
+    setMessages([
+      { role: 'bot', text: "Hi! I'm Alex, your driving safety assistant. How can I help you today?" },
+    ])
+  }
+
   const sendMessage = async () => {
     if (!input.trim()) return
     const text = input.trim()
@@ -371,13 +383,20 @@ export function AIChatScreen({ nav }: { nav: Nav }) {
             <div className="w-10 h-10 rounded-full bg-gradient-to-br from-safora-400 to-safora-600 flex items-center justify-center">
               <Bot size={20} className="text-white" />
             </div>
-            <div>
+            <div className="flex-1">
               <p className="text-sm font-bold text-safora-800">Alex - AI Assistant</p>
               <div className="flex items-center gap-1.5">
                 <div className="w-2 h-2 rounded-full bg-green-400" />
                 <span className="text-[10px] text-safora-400">Active</span>
               </div>
             </div>
+            <button
+              onClick={clearHistory}
+              className="text-[11px] font-medium text-safora-500 hover:text-emergency transition-colors px-2 py-1 rounded-md hover:bg-red-50"
+              aria-label="Clear chat history"
+            >
+              Clear
+            </button>
           </div>
         </div>
 
@@ -389,11 +408,10 @@ export function AIChatScreen({ nav }: { nav: Nav }) {
             messages.map((msg, i) => (
               <motion.div key={i} initial={{ y: 10, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: i * 0.03 }}
                 className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                <div className={`max-w-[80%] px-4 py-3 rounded-2xl text-sm ${
-                  msg.role === 'user'
+                <div className={`max-w-[80%] px-4 py-3 rounded-2xl text-sm ${msg.role === 'user'
                     ? 'bg-safora-600 text-white rounded-br-sm'
                     : 'bg-white border border-safora-100 text-safora-800 rounded-bl-sm shadow-sm'
-                }`}>
+                  }`}>
                   {msg.text}
                 </div>
               </motion.div>
@@ -435,29 +453,34 @@ export function AIChatScreen({ nav }: { nav: Nav }) {
 /* ============================================================
    5. SPEED ALERT
 ============================================================ */
-export function SpeedAlertScreen({ nav }: { nav: Nav }) {
+export function SpeedAlertScreen({ nav, currentSpeed = 0, speedLimit = 80 }: { nav: Nav; currentSpeed?: number; speedLimit?: number }) {
+  const overBy = Math.max(0, currentSpeed - speedLimit)
+
   return (
     <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}
       className="flex-1 flex flex-col items-center"
       style={{ background: 'linear-gradient(180deg, #7C2D12 0%, #DC2626 50%, #F87171 100%)' }}>
       <div className="flex-1 flex flex-col items-center justify-center px-8">
+        <button onClick={() => nav('dashboard')} className="absolute top-6 left-6 flex items-center gap-1 text-white/50 text-sm hover:text-white/80 transition-colors z-10">
+          <ArrowLeft size={16} /> Dashboard
+        </button>
         <motion.div animate={{ scale: [1, 1.1, 1] }} transition={{ duration: 1, repeat: Infinity }}
           className="w-24 h-24 rounded-full bg-white/20 flex items-center justify-center mb-6 backdrop-blur-sm">
           <Zap size={48} className="text-white" />
         </motion.div>
         <h2 className="text-3xl font-bold text-white mb-2 text-center" style={{ fontFamily: 'Poppins, sans-serif' }}>SLOW DOWN!</h2>
         <p className="text-white/70 text-lg mb-2">Current Speed</p>
-        <p className="text-6xl font-bold text-white mb-1" style={{ fontFamily: 'Poppins, sans-serif' }}>120</p>
+        <p className="text-6xl font-bold text-white mb-1" style={{ fontFamily: 'Poppins, sans-serif' }}>{currentSpeed}</p>
         <p className="text-white/60 text-sm mb-6">km/h</p>
         <div className="bg-white/15 backdrop-blur rounded-2xl p-4 mb-8 w-full border border-white/10">
           <div className="flex justify-between items-center">
             <div>
               <p className="text-white/60 text-xs">Speed Limit</p>
-              <p className="text-white text-xl font-bold">80 km/h</p>
+              <p className="text-white text-xl font-bold">{speedLimit} km/h</p>
             </div>
             <div>
               <p className="text-white/60 text-xs">Over by</p>
-              <p className="text-red-200 text-xl font-bold">+40 km/h</p>
+              <p className="text-red-200 text-xl font-bold">+{overBy} km/h</p>
             </div>
           </div>
         </div>
@@ -472,12 +495,155 @@ export function SpeedAlertScreen({ nav }: { nav: Nav }) {
 /* ============================================================
    6. REST STOP SUGGESTION
 ============================================================ */
+interface NearbyStop {
+  name: string
+  distance: string
+  time: string
+  type: string
+  lat: number
+  lon: number
+}
+
+function haversineDist(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371
+  const dLat = (lat2 - lat1) * Math.PI / 180
+  const dLon = (lon2 - lon1) * Math.PI / 180
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+}
+
+function getStopType(tags: Record<string, string>): string {
+  if (tags.amenity === 'fuel') return 'Fuel Station'
+  if (tags.amenity === 'cafe') return 'Cafe'
+  if (tags.amenity === 'restaurant') return 'Restaurant'
+  if (tags.amenity === 'fast_food') return 'Fast Food'
+  if (tags.highway === 'rest_area' || tags.highway === 'services') return 'Rest Area'
+  if (tags.amenity === 'parking') return 'Parking'
+  if (tags.shop === 'convenience') return 'Shop'
+  return tags.amenity || tags.shop || 'Rest Stop'
+}
+
 export function RestStopScreen({ nav }: { nav: Nav }) {
-  const stops = [
-    { name: 'Shell Petrol Station', distance: '2.3 km', time: '3 min', type: 'Fuel + Coffee', rating: 4.2 },
-    { name: 'Highway Rest Area', distance: '5.1 km', time: '6 min', type: 'Rest + Food', rating: 4.5 },
-    { name: 'PSO Fuel Station', distance: '8.7 km', time: '10 min', type: 'Fuel + Shop', rating: 3.8 },
-  ]
+  const [stops, setStops] = useState<NearbyStop[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [permissionDenied, setPermissionDenied] = useState(false)
+  const [userLat, setUserLat] = useState<number | null>(null)
+  const [userLon, setUserLon] = useState<number | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
+
+  useEffect(() => {
+    if (!navigator.geolocation) {
+      setError('Geolocation not supported')
+      setLoading(false)
+      return
+    }
+
+    setLoading(true)
+    setError('')
+    setPermissionDenied(false)
+
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const { latitude, longitude } = pos.coords
+        setUserLat(latitude)
+        setUserLon(longitude)
+
+        try {
+          // Search within 10km radius for fuel, cafes, restaurants, rest areas
+          const radius = 10000
+          const query = `[out:json][timeout:10];(
+            node["amenity"="fuel"](around:${radius},${latitude},${longitude});
+            node["amenity"="cafe"](around:${radius},${latitude},${longitude});
+            node["amenity"="restaurant"](around:${radius},${latitude},${longitude});
+            node["amenity"="fast_food"](around:${radius},${latitude},${longitude});
+            node["highway"="rest_area"](around:${radius},${latitude},${longitude});
+            node["highway"="services"](around:${radius},${latitude},${longitude});
+          );out body 30;`
+
+          const res = await fetch('https://overpass-api.de/api/interpreter', {
+            method: 'POST',
+            body: `data=${encodeURIComponent(query)}`,
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          })
+          const data = await res.json()
+
+          const results: NearbyStop[] = data.elements
+            .filter((el: any) => el.tags?.name)
+            .map((el: any) => {
+              const dist = haversineDist(latitude, longitude, el.lat, el.lon)
+              const driveMin = Math.max(1, Math.round(dist / 0.6)) // ~36 km/h avg city speed
+              return {
+                name: el.tags.name,
+                distance: dist < 1 ? `${Math.round(dist * 1000)} m` : `${Math.round(dist * 10) / 10} km`,
+                time: `${driveMin} min`,
+                type: getStopType(el.tags),
+                lat: el.lat,
+                lon: el.lon,
+              }
+            })
+            .sort((a: NearbyStop, b: NearbyStop) => parseFloat(a.distance) - parseFloat(b.distance))
+            .slice(0, 15)
+
+          setStops(results)
+        } catch {
+          setError('Could not fetch nearby stops')
+        }
+        setLoading(false)
+      },
+      (err) => {
+        // PERMISSION_DENIED = 1, POSITION_UNAVAILABLE = 2, TIMEOUT = 3
+        if (err.code === 1) {
+          setPermissionDenied(true)
+          setError('Location permission denied. Tap Retry after enabling location for this site.')
+        } else if (err.code === 3) {
+          setError('Could not get a GPS fix in time. Tap Retry.')
+        } else {
+          setError('Location unavailable. Tap Retry.')
+        }
+        setLoading(false)
+      },
+      // High-accuracy can be slow / unreliable on iOS Simulator; coarser is fine
+      // for a 10 km Overpass search and gets a fix faster.
+      { enableHighAccuracy: false, timeout: 30000, maximumAge: 60000 }
+    )
+  }, [reloadKey])
+
+  const retry = () => setReloadKey(k => k + 1)
+
+  const handleNavigate = (stop: NearbyStop) => {
+    // Build origin segment only when we actually have a fix; otherwise the
+    // mapping app will use the device's current location.
+    const hasOrigin = typeof userLat === 'number' && typeof userLon === 'number'
+
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+    const isIOS = /iPad|iPhone|iPod/.test(ua) ||
+      (ua.includes('Macintosh') && typeof (navigator as any).maxTouchPoints === 'number' && (navigator as any).maxTouchPoints > 1)
+
+    let url: string
+    if (isIOS) {
+      // Apple Maps universal link — opens Maps app on iOS, web elsewhere
+      const params = new URLSearchParams({ daddr: `${stop.lat},${stop.lon}`, dirflg: 'd' })
+      if (hasOrigin) params.set('saddr', `${userLat},${userLon}`)
+      url = `https://maps.apple.com/?${params.toString()}`
+    } else {
+      const params = new URLSearchParams({
+        api: '1',
+        destination: `${stop.lat},${stop.lon}`,
+        travelmode: 'driving',
+      })
+      if (hasOrigin) params.set('origin', `${userLat},${userLon}`)
+      url = `https://www.google.com/maps/dir/?${params.toString()}`
+    }
+
+    // Same-tab navigation so iOS Safari can hand off to the Maps app.
+    // Falls back gracefully to a new tab if the browser blocks the assignment.
+    try {
+      window.location.assign(url)
+    } catch {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
+  }
 
   return (
     <motion.div {...pageAnim} className="flex-1 bg-safora-screen flex flex-col relative">
@@ -491,28 +657,62 @@ export function RestStopScreen({ nav }: { nav: Nav }) {
           </div>
           <div>
             <h2 className="text-xl font-bold text-safora-800" style={{ fontFamily: 'Poppins, sans-serif' }}>Take a Break</h2>
-            <p className="text-safora-400 text-xs">You&apos;ve been driving for 2 hours</p>
+            <p className="text-safora-400 text-xs">Nearby stops within 10 km</p>
           </div>
         </div>
         <div className="w-full h-40 rounded-2xl bg-gradient-to-br from-safora-100 to-safora-200 mb-5 flex items-center justify-center border border-safora-200 relative overflow-hidden">
           <div className="absolute inset-0 opacity-20" style={{ backgroundImage: 'radial-gradient(circle at 30% 50%, #1A8FA6 1px, transparent 1px), radial-gradient(circle at 70% 30%, #1A8FA6 1px, transparent 1px)', backgroundSize: '30px 30px' }} />
           <div className="flex flex-col items-center z-10">
             <MapPinned size={32} className="text-safora-500 mb-1" />
-            <p className="text-safora-500 text-xs font-medium">Nearby Rest Stops</p>
+            <p className="text-safora-500 text-xs font-medium">
+              {loading ? 'Finding nearby stops...' : `${stops.length} stops found`}
+            </p>
           </div>
         </div>
+
+        {loading && (
+          <div className="flex items-center justify-center py-10">
+            <Loader2 size={24} className="animate-spin text-safora-500" />
+            <span className="ml-2 text-safora-400 text-sm">Searching nearby...</span>
+          </div>
+        )}
+
+        {error && (
+          <div className="p-4 bg-red-50 rounded-xl border border-red-100 text-center">
+            <p className="text-red-500 text-sm mb-3">{error}</p>
+            <button
+              onClick={retry}
+              className="px-4 py-2 bg-safora-600 text-white text-xs rounded-lg font-semibold hover:bg-safora-700 active:scale-95 transition-all"
+            >
+              Retry
+            </button>
+            {permissionDenied && (
+              <p className="mt-3 text-[11px] text-safora-500 leading-relaxed">
+                On iOS Safari: tap <strong>aA</strong> in the address bar →
+                <strong> Website Settings</strong> → set <strong>Location</strong> to <em>Allow</em>, then Retry.
+              </p>
+            )}
+          </div>
+        )}
+
+        {!loading && !error && stops.length === 0 && (
+          <div className="p-4 bg-amber-50 rounded-xl border border-amber-100 text-center">
+            <p className="text-amber-600 text-sm">No rest stops found within 10 km</p>
+          </div>
+        )}
+
         <div className="space-y-3">
           {stops.map((stop, i) => (
-            <motion.div key={i} initial={{ x: 30, opacity: 0 }} animate={{ x: 0, opacity: 1 }} transition={{ delay: i * 0.1 }}
+            <motion.div key={i} initial={{ x: 30, opacity: 0 }} animate={{ x: 0, opacity: 1 }} transition={{ delay: i * 0.05 }}
               className="p-4 bg-white rounded-xl border border-safora-100 shadow-sm hover:shadow-md transition-shadow">
               <div className="flex items-start justify-between mb-2">
-                <div>
+                <div className="flex-1 mr-2">
                   <p className="text-sm font-semibold text-safora-800">{stop.name}</p>
                   <p className="text-xs text-safora-400">{stop.type}</p>
                 </div>
-                <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50">
-                  <Star size={10} className="text-amber-500 fill-amber-500" />
-                  <span className="text-xs font-medium text-amber-600">{stop.rating}</span>
+                <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-safora-50 shrink-0">
+                  <Fuel size={10} className="text-safora-500" />
+                  <span className="text-xs font-medium text-safora-600">{stop.type.split(' ')[0]}</span>
                 </div>
               </div>
               <div className="flex items-center justify-between">
@@ -520,8 +720,8 @@ export function RestStopScreen({ nav }: { nav: Nav }) {
                   <span className="text-xs text-safora-500 flex items-center gap-1"><MapPin size={12} />{stop.distance}</span>
                   <span className="text-xs text-safora-500 flex items-center gap-1"><Clock size={12} />{stop.time}</span>
                 </div>
-                <button onClick={() => nav('dashboard')} className="px-3 py-1.5 bg-safora-600 text-white text-xs rounded-lg font-medium hover:bg-safora-700 active:scale-95 transition-all">
-                  Navigate
+                <button onClick={() => handleNavigate(stop)} className="px-3 py-1.5 bg-safora-600 text-white text-xs rounded-lg font-medium hover:bg-safora-700 active:scale-95 transition-all flex items-center gap-1">
+                  <Navigation size={10} /> Navigate
                 </button>
               </div>
             </motion.div>
@@ -536,16 +736,35 @@ export function RestStopScreen({ nav }: { nav: Nav }) {
 /* ============================================================
    7. CRASH / ACCIDENT DETECTION — wired to emergency API
 ============================================================ */
-export function CrashDetectionScreen({ nav, onTriggerSOS }: { nav: Nav; onTriggerSOS?: () => void }) {
+export function CrashDetectionScreen({ nav, onTriggerSOS, impactG = 0, activeTripId }: { nav: Nav; onTriggerSOS?: () => void; impactG?: number; activeTripId?: string }) {
   const [countdown, setCountdown] = useState(15)
+  const firedRef = useRef(false)
+
+  // Persist a 'crash' TripEvent once on mount if we have an active trip
+  useEffect(() => {
+    if (!activeTripId) return
+    fetch(`/api/trips/${activeTripId}/events`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'crash',
+        severity: 'critical',
+        message: `Impact detected: ${impactG.toFixed(1)}G`,
+        data: { impactG },
+      }),
+    }).catch(() => { /* silent */ })
+  }, [activeTripId, impactG])
 
   useEffect(() => {
     if (countdown > 0) {
       const t = setTimeout(() => setCountdown(c => c - 1), 1000)
       return () => clearTimeout(t)
-    } else if (onTriggerSOS) {
-      onTriggerSOS()
     }
+    // Auto-fire SOS exactly once when countdown hits 0
+    if (firedRef.current) return
+    firedRef.current = true
+    if (onTriggerSOS) onTriggerSOS()
+    nav('no-response')
   }, [countdown]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
@@ -553,13 +772,19 @@ export function CrashDetectionScreen({ nav, onTriggerSOS }: { nav: Nav; onTrigge
       className="flex-1 flex flex-col items-center"
       style={{ background: 'linear-gradient(180deg, #7C2D12 0%, #991B1B 40%, #DC2626 100%)' }}>
       <div className="flex-1 flex flex-col items-center justify-center px-8">
+        <button onClick={() => nav('dashboard')} className="absolute top-6 left-6 flex items-center gap-1 text-white/50 text-sm hover:text-white/80 transition-colors z-10">
+          <ArrowLeft size={16} /> Dashboard
+        </button>
         <motion.div animate={{ scale: [1, 1.15, 1] }} transition={{ duration: 0.8, repeat: Infinity }}
           className="w-28 h-28 rounded-full bg-white/15 flex items-center justify-center mb-6 relative">
           <Car size={52} className="text-white" />
           <div className="absolute inset-[-8px] rounded-full border-2 border-white/20 animate-ping" style={{ animationDuration: '1.5s' }} />
         </motion.div>
         <h2 className="text-2xl font-bold text-white mb-2 text-center" style={{ fontFamily: 'Poppins, sans-serif' }}>Crash Detected!</h2>
-        <p className="text-white/60 text-sm mb-6 text-center">An impact has been detected.<br />Are you okay?</p>
+        <p className="text-white/60 text-sm mb-2 text-center">An impact has been detected.<br />Are you okay?</p>
+        {impactG > 0 && (
+          <p className="text-red-200 text-xs mb-4 font-mono">Impact force: {impactG.toFixed(1)}G</p>
+        )}
         <div className="relative w-20 h-20 mb-4">
           <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
             <circle cx="50" cy="50" r="42" fill="none" stroke="rgba(255,255,255,0.15)" strokeWidth="6" />
@@ -584,15 +809,186 @@ export function CrashDetectionScreen({ nav, onTriggerSOS }: { nav: Nav; onTrigge
   )
 }
 
+// Crash detection hook — uses DeviceMotionEvent accelerometer
+export function useCrashDetection(enabled: boolean, onCrashDetected: (impactG: number) => void) {
+  const lastAccel = useRef({ x: 0, y: 0, z: 0 })
+  const highGCount = useRef(0)
+
+  useEffect(() => {
+    if (!enabled || typeof window === 'undefined') return
+
+    // Guard for browsers/contexts that don't expose DeviceMotionEvent at all
+    // (some Android Chrome configs, desktop, insecure origins on certain builds).
+    // `typeof <bare identifier>` is the only safe way to test an undeclared global.
+    if (typeof DeviceMotionEvent === 'undefined') return
+
+    const IMPACT_THRESHOLD = 3.0 // G-force threshold for potential crash
+    const CONSECUTIVE_REQUIRED = 2  // Need 2 consecutive high-G readings
+
+    const handleMotion = (event: DeviceMotionEvent) => {
+      const accel = event.accelerationIncludingGravity
+      if (!accel || accel.x === null || accel.y === null || accel.z === null) return
+
+      const x = accel.x || 0
+      const y = accel.y || 0
+      const z = accel.z || 0
+
+      // Calculate delta acceleration (jerk)
+      const dx = x - lastAccel.current.x
+      const dy = y - lastAccel.current.y
+      const dz = z - lastAccel.current.z
+
+      lastAccel.current = { x, y, z }
+
+      // Total G-force of the jerk
+      const gForce = Math.sqrt(dx * dx + dy * dy + dz * dz) / 9.81
+
+      if (gForce > IMPACT_THRESHOLD) {
+        highGCount.current++
+        if (highGCount.current >= CONSECUTIVE_REQUIRED) {
+          onCrashDetected(gForce)
+          highGCount.current = 0
+        }
+      } else {
+        highGCount.current = 0
+      }
+    }
+
+    // Request permission on iOS 13+ (only iOS Safari has requestPermission).
+    const DME = DeviceMotionEvent as any
+    if (typeof DME.requestPermission === 'function') {
+      DME.requestPermission()
+        .then((state: string) => {
+          if (state === 'granted') {
+            window.addEventListener('devicemotion', handleMotion)
+          }
+        })
+        .catch(() => { /* permission flow rejected; nothing to do */ })
+    } else {
+      window.addEventListener('devicemotion', handleMotion)
+    }
+
+    return () => {
+      window.removeEventListener('devicemotion', handleMotion)
+    }
+  }, [enabled, onCrashDetected])
+}
+
 /* ============================================================
    8. LIVE LOCATION SHARING — wired to contacts API
 ============================================================ */
 export function LiveLocationScreen({ nav, contacts }: { nav: Nav; contacts?: IEmergencyContact[] }) {
   const [sharing, setSharing] = useState(true)
+  const [location, setLocation] = useState<{ lat: number; lng: number } | null>(null)
+  const [address, setAddress] = useState('Getting location...')
+  const [shareToken, setShareToken] = useState<string | null>(null)
+  const mapContainerRef = useRef<HTMLDivElement>(null)
+  const mapRef = useRef<any>(null)
+  const markerRef = useRef<any>(null)
+
+  // Live Leaflet map (OpenStreetMap tiles — free, no API key)
+  useEffect(() => {
+    if (!location || !mapContainerRef.current) return
+    let cancelled = false
+    ;(async () => {
+      const L = (await import('leaflet')).default
+      if (cancelled || !mapContainerRef.current) return
+      if (!mapRef.current) {
+        mapRef.current = L.map(mapContainerRef.current, {
+          center: [location.lat, location.lng],
+          zoom: 16,
+          zoomControl: false,
+          attributionControl: false,
+        })
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(mapRef.current)
+        const pulseIcon = L.divIcon({
+          className: '',
+          html: '<div style="position:relative;width:22px;height:22px"><span style="position:absolute;inset:0;border-radius:9999px;background:#1A8FA6;opacity:0.35;animation:pulse 1.6s ease-in-out infinite"></span><span style="position:absolute;top:5px;left:5px;width:12px;height:12px;border-radius:9999px;background:#0F6E82;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,0.4)"></span></div>',
+          iconSize: [22, 22],
+          iconAnchor: [11, 11],
+        })
+        markerRef.current = L.marker([location.lat, location.lng], { icon: pulseIcon }).addTo(mapRef.current)
+        // ensure tiles render after the container has its final size
+        setTimeout(() => mapRef.current?.invalidateSize(), 200)
+      } else {
+        markerRef.current?.setLatLng([location.lat, location.lng])
+        mapRef.current.setView([location.lat, location.lng], mapRef.current.getZoom())
+      }
+    })()
+    return () => { cancelled = true }
+  }, [location])
+
+  // Tear down the map on unmount
+  useEffect(() => () => { mapRef.current?.remove(); mapRef.current = null }, [])
+
+  // Mint a share token when sharing is enabled, deactivate when off
+  useEffect(() => {
+    if (!sharing) {
+      setShareToken(null)
+      fetch('/api/location/share', { method: 'DELETE' }).catch(() => { /* silent */ })
+      return
+    }
+    let alive = true
+    fetch('/api/location/share', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttlHours: 6 }),
+    })
+      .then(r => r.json())
+      .then(j => { if (alive && j.success) setShareToken(j.data.token) })
+      .catch(() => { /* silent */ })
+    return () => { alive = false }
+  }, [sharing])
+
+  // Get real GPS location and stream to share endpoint
+  useEffect(() => {
+    if (!navigator.geolocation) {
+      setAddress('Geolocation not supported')
+      return
+    }
+    const watchId = navigator.geolocation.watchPosition(
+      async (pos) => {
+        const { latitude, longitude } = pos.coords
+        setLocation({ lat: latitude, lng: longitude })
+        // Reverse geocode using OpenStreetMap Nominatim (free)
+        try {
+          const res = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${latitude}&lon=${longitude}&format=json&zoom=16`)
+          const data = await res.json()
+          const parts = []
+          if (data.address?.road) parts.push(data.address.road)
+          if (data.address?.suburb || data.address?.neighbourhood) parts.push(data.address.suburb || data.address.neighbourhood)
+          if (data.address?.city || data.address?.town) parts.push(data.address.city || data.address.town)
+          setAddress(parts.length > 0 ? parts.join(', ') : data.display_name?.split(',').slice(0, 3).join(',') || 'Location found')
+        } catch {
+          setAddress(`${latitude.toFixed(4)}, ${longitude.toFixed(4)}`)
+        }
+        // Send location to active-trip endpoint and to the share endpoint
+        if (sharing) {
+          try {
+            await Promise.all([
+              fetch('/api/location', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ lat: latitude, lng: longitude }),
+              }),
+              fetch('/api/location/share', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ lat: latitude, lng: longitude }),
+              }),
+            ])
+          } catch { /* silent */ }
+        }
+      },
+      () => setAddress('Location permission denied'),
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 }
+    )
+    return () => navigator.geolocation.clearWatch(watchId)
+  }, [sharing])
 
   const displayContacts = contacts && contacts.length > 0
     ? contacts.map(c => ({ name: c.name, sharing: c.shareLocation }))
-    : [{ name: 'Dad', sharing: true }, { name: 'Mom', sharing: true }, { name: 'Aliya', sharing: false }]
+    : []
 
   const handleToggleSharing = async () => {
     setSharing(!sharing)
@@ -605,6 +1001,22 @@ export function LiveLocationScreen({ nav, contacts }: { nav: Nav; contacts?: IEm
     } catch { /* silent */ }
   }
 
+  const handleShareLink = () => {
+    // Prefer the live SAFORA share link (auto-updating) when available
+    const shareUrl = shareToken
+      ? `${window.location.origin}/share/${shareToken}`
+      : location
+        ? `https://www.google.com/maps?q=${location.lat},${location.lng}`
+        : null
+    if (!shareUrl) return
+    if (navigator.share) {
+      navigator.share({ title: 'My Live Location - SAFORA', url: shareUrl })
+    } else {
+      navigator.clipboard.writeText(shareUrl)
+      alert('Location link copied!')
+    }
+  }
+
   return (
     <motion.div {...pageAnim} className="flex-1 bg-safora-screen flex flex-col relative">
       <div className="flex-1 flex flex-col px-6 pt-6 pb-24 overflow-y-auto">
@@ -612,16 +1024,31 @@ export function LiveLocationScreen({ nav, contacts }: { nav: Nav; contacts?: IEm
           <ArrowLeft size={16} /> Dashboard
         </button>
         <h2 className="text-xl font-bold text-safora-800 mb-5" style={{ fontFamily: 'Poppins, sans-serif' }}>Live Location</h2>
-        <div className="w-full h-48 rounded-2xl bg-gradient-to-br from-safora-100 to-safora-200 mb-5 flex items-center justify-center border border-safora-200 relative overflow-hidden">
-          <div className="absolute inset-0 opacity-20" style={{ backgroundImage: 'radial-gradient(circle at 50% 50%, #1A8FA6 1px, transparent 1px)', backgroundSize: '25px 25px' }} />
-          <div className="flex flex-col items-center z-10">
-            <motion.div animate={{ y: [0, -6, 0] }} transition={{ duration: 2, repeat: Infinity }}>
-              <Navigation size={36} className="text-safora-600" />
-            </motion.div>
-            <p className="text-safora-600 text-xs font-medium mt-2">Your Live Location</p>
-            <p className="text-safora-400 text-[10px]">Islamabad, Pakistan</p>
-          </div>
+        {/* Live map (Leaflet + OpenStreetMap) */}
+        <div className="relative w-full h-56 rounded-2xl overflow-hidden mb-3 border border-safora-200 shadow-sm">
+          <div ref={mapContainerRef} className="absolute inset-0 z-0" />
+          {!location && (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-gradient-to-br from-safora-100 to-safora-200">
+              <div className="absolute inset-0 opacity-20" style={{ backgroundImage: 'radial-gradient(circle at 50% 50%, #1A8FA6 1px, transparent 1px)', backgroundSize: '25px 25px' }} />
+              <motion.div animate={{ y: [0, -6, 0] }} transition={{ duration: 2, repeat: Infinity }} className="z-10">
+                <Navigation size={36} className="text-safora-600" />
+              </motion.div>
+              <p className="text-safora-600 text-xs font-medium mt-2 z-10">Locating you…</p>
+              <p className="text-safora-400 text-[10px] z-10">{address}</p>
+            </div>
+          )}
+          {location && (
+            <div className="absolute left-3 bottom-3 z-10 px-3 py-1.5 rounded-xl bg-white/90 backdrop-blur border border-safora-100 shadow-sm max-w-[85%]">
+              <p className="text-safora-700 text-[11px] font-medium truncate flex items-center gap-1"><MapPin size={11} className="text-safora-500 shrink-0" /> {address}</p>
+            </div>
+          )}
         </div>
+
+        {/* Prominent share-link button */}
+        <button onClick={handleShareLink} disabled={!location}
+          className="w-full mb-5 flex items-center justify-center gap-2 py-3 rounded-xl bg-safora-600 text-white text-sm font-semibold shadow-sm hover:bg-safora-700 active:scale-[0.99] transition disabled:opacity-50">
+          <Share2 size={16} /> Share Live Location Link
+        </button>
         <div className="flex items-center justify-between p-4 bg-white rounded-xl border border-safora-100 shadow-sm mb-4">
           <div className="flex items-center gap-3">
             <Share2 size={18} className="text-safora-600" />
@@ -635,6 +1062,11 @@ export function LiveLocationScreen({ nav, contacts }: { nav: Nav; contacts?: IEm
           </button>
         </div>
         <h3 className="text-sm font-semibold text-safora-700 mb-3">Sharing With</h3>
+        {displayContacts.length === 0 && (
+          <div className="p-4 bg-amber-50 rounded-xl border border-amber-100 mb-3">
+            <p className="text-amber-600 text-xs text-center">No emergency contacts added yet. Add contacts from Settings.</p>
+          </div>
+        )}
         <div className="space-y-2.5">
           {displayContacts.map((c, i) => (
             <div key={i} className="flex items-center justify-between p-3.5 bg-white rounded-xl border border-safora-100">
@@ -644,8 +1076,8 @@ export function LiveLocationScreen({ nav, contacts }: { nav: Nav; contacts?: IEm
                 </div>
                 <span className="text-sm font-medium text-safora-800">{c.name}</span>
               </div>
-              <div className={`px-2.5 py-1 rounded-full text-xs font-medium ${c.sharing ? 'bg-green-50 text-green-600' : 'bg-gray-100 text-gray-400'}`}>
-                {c.sharing ? 'Active' : 'Off'}
+              <div className={`px-2.5 py-1 rounded-full text-xs font-medium ${c.sharing && sharing ? 'bg-green-50 text-green-600' : 'bg-gray-100 text-gray-400'}`}>
+                {c.sharing && sharing ? 'Active' : 'Off'}
               </div>
             </div>
           ))}
@@ -659,7 +1091,7 @@ export function LiveLocationScreen({ nav, contacts }: { nav: Nav; contacts?: IEm
 /* ============================================================
    9. HELP & SUPPORT
 ============================================================ */
-export function HelpScreen({ nav }: { nav: Nav }) {
+export function HelpScreen({ nav, lang = 'en' }: { nav: Nav; lang?: string }) {
   const [openFaq, setOpenFaq] = useState<number | null>(0)
 
   const faqs = [
@@ -680,10 +1112,10 @@ export function HelpScreen({ nav }: { nav: Nav }) {
           <p className="text-white font-semibold text-sm mb-1">Need Help?</p>
           <p className="text-white/60 text-xs mb-3">Our support team is available 24/7</p>
           <div className="flex gap-2">
-            <button className="flex-1 py-2.5 bg-white/20 rounded-xl text-white text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-white/30 transition-colors">
+            <button onClick={() => nav('ai-chat')} className="flex-1 py-2.5 bg-white/20 rounded-xl text-white text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-white/30 transition-colors">
               <MessageCircle size={14} /> Live Chat
             </button>
-            <button className="flex-1 py-2.5 bg-white/20 rounded-xl text-white text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-white/30 transition-colors">
+            <button onClick={() => window.open('tel:+921234567890')} className="flex-1 py-2.5 bg-white/20 rounded-xl text-white text-xs font-medium flex items-center justify-center gap-1.5 hover:bg-white/30 transition-colors">
               <Phone size={14} /> Call Us
             </button>
           </div>
@@ -714,7 +1146,7 @@ export function HelpScreen({ nav }: { nav: Nav }) {
 /* ============================================================
    10. ABOUT APP
 ============================================================ */
-export function AboutScreen({ nav }: { nav: Nav }) {
+export function AboutScreen({ nav, lang = 'en' }: { nav: Nav; lang?: string }) {
   return (
     <motion.div {...pageAnim} className="flex-1 bg-safora-screen flex flex-col relative">
       <div className="flex-1 flex flex-col px-6 pt-6 pb-24 overflow-y-auto">
@@ -733,19 +1165,18 @@ export function AboutScreen({ nav }: { nav: Nav }) {
         </p>
         <div className="space-y-2.5">
           {[
-            { label: 'Privacy Policy', icon: FileText },
-            { label: 'Terms of Service', icon: FileText },
-            { label: 'Open Source Licenses', icon: ExternalLink },
-            { label: 'Rate This App', icon: Star },
+            { label: 'Privacy Policy', icon: FileText, action: () => nav('privacy-policy') },
+            { label: 'Terms of Service', icon: FileText, action: () => nav('terms-of-service') },
+            { label: 'Open Source Licenses', icon: ExternalLink, action: () => window.open('https://github.com/search?q=safora&type=repositories', '_blank') },
+            { label: 'Rate This App', icon: Star, action: () => { if (typeof window !== 'undefined') { try { (window as any).open('market://details?id=com.safora.app', '_blank') } catch { alert('Thank you for wanting to rate SAFORA!') } } } },
           ].map((item, i) => (
-            <button key={i} className="w-full flex items-center gap-4 p-4 bg-white rounded-xl border border-safora-100 shadow-sm hover:shadow-md transition-shadow">
+            <button key={i} onClick={item.action} className="w-full flex items-center gap-4 p-4 bg-white rounded-xl border border-safora-100 shadow-sm hover:shadow-md transition-shadow">
               <item.icon size={18} className="text-safora-500" />
               <span className="flex-1 text-left text-sm font-medium text-safora-800">{item.label}</span>
               <ChevronRight size={16} className="text-safora-300" />
             </button>
           ))}
         </div>
-        <p className="text-center text-safora-300 text-xs mt-8">Made by Aiman</p>
       </div>
       <BottomNav active="settings" onNavigate={(s) => nav(s)} />
     </motion.div>
@@ -872,6 +1303,15 @@ export function LanguageScreen({ nav, settings, onSave }: { nav: Nav; settings?:
     if (onSave) {
       await onSave({ language: selected })
     }
+    // Persist for layout to read on next render and apply RTL
+    if (typeof document !== 'undefined') {
+      document.cookie = `safora_lang=${selected}; path=/; max-age=${60 * 60 * 24 * 365}; SameSite=Lax`
+    }
+    // Reload to re-render <html dir> from server
+    if (typeof window !== 'undefined') {
+      window.location.reload()
+      return
+    }
     nav('settings')
   }
 
@@ -889,11 +1329,10 @@ export function LanguageScreen({ nav, settings, onSave }: { nav: Nav; settings?:
           {languages.map((lang, i) => (
             <motion.button key={lang.code} initial={{ x: 20, opacity: 0 }} animate={{ x: 0, opacity: 1 }} transition={{ delay: i * 0.06 }}
               onClick={() => setSelected(lang.code)}
-              className={`w-full flex items-center gap-4 p-4 rounded-xl border transition-all ${
-                selected === lang.code
+              className={`w-full flex items-center gap-4 p-4 rounded-xl border transition-all ${selected === lang.code
                   ? 'bg-safora-50 border-safora-500 shadow-sm'
                   : 'bg-white border-safora-100 hover:border-safora-200'
-              }`}>
+                }`}>
               <span className="text-2xl">{lang.flag}</span>
               <div className="flex-1 text-left">
                 <p className="text-sm font-medium text-safora-800">{lang.name}</p>
@@ -915,21 +1354,28 @@ export function LanguageScreen({ nav, settings, onSave }: { nav: Nav; settings?:
 /* ============================================================
    13. HIGH SPEED ALERT (Critical - 150+ km/h)
 ============================================================ */
-export function HighSpeedAlertScreen({ nav }: { nav: Nav }) {
+export function HighSpeedAlertScreen({ nav, currentSpeed = 0, speedLimit = 80, onTriggerSOS }: { nav: Nav; currentSpeed?: number; speedLimit?: number; onTriggerSOS?: () => void }) {
   const [countdown, setCountdown] = useState(5)
+  const overBy = Math.max(0, currentSpeed - speedLimit)
+  const riskLevel = currentSpeed > 150 ? 'CRITICAL' : currentSpeed > 120 ? 'HIGH' : 'WARNING'
 
   useEffect(() => {
     if (countdown > 0) {
       const t = setTimeout(() => setCountdown(c => c - 1), 1000)
       return () => clearTimeout(t)
+    } else if (onTriggerSOS) {
+      onTriggerSOS()
     }
-  }, [countdown])
+  }, [countdown]) // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
       className="flex-1 flex flex-col items-center"
       style={{ background: 'linear-gradient(180deg, #450A0A 0%, #7F1D1D 30%, #DC2626 70%, #EF4444 100%)' }}>
       <div className="flex-1 flex flex-col items-center justify-center px-8">
+        <button onClick={() => nav('dashboard')} className="absolute top-6 left-6 flex items-center gap-1 text-white/50 text-sm hover:text-white/80 transition-colors z-10">
+          <ArrowLeft size={16} /> Dashboard
+        </button>
         <motion.div animate={{ scale: [1, 1.2, 1], opacity: [1, 0.7, 1] }} transition={{ duration: 0.6, repeat: Infinity }}
           className="w-28 h-28 rounded-full bg-white/20 flex items-center justify-center mb-4 backdrop-blur-sm border-4 border-white/30">
           <AlertTriangle size={56} className="text-white" />
@@ -939,20 +1385,20 @@ export function HighSpeedAlertScreen({ nav }: { nav: Nav }) {
           DANGER!
         </motion.h2>
         <p className="text-white/80 text-base font-semibold mb-2">Extremely High Speed</p>
-        <p className="text-7xl font-black text-white mb-0" style={{ fontFamily: 'Poppins, sans-serif' }}>156</p>
+        <p className="text-7xl font-black text-white mb-0" style={{ fontFamily: 'Poppins, sans-serif' }}>{currentSpeed}</p>
         <p className="text-white/50 text-sm mb-6">km/h</p>
         <div className="w-full grid grid-cols-3 gap-2 mb-6">
           <div className="bg-white/10 backdrop-blur rounded-xl p-3 text-center border border-white/10">
             <p className="text-white/50 text-[10px]">Speed Limit</p>
-            <p className="text-white text-lg font-bold">80</p>
+            <p className="text-white text-lg font-bold">{speedLimit}</p>
           </div>
           <div className="bg-white/10 backdrop-blur rounded-xl p-3 text-center border border-white/10">
             <p className="text-white/50 text-[10px]">Over By</p>
-            <p className="text-red-200 text-lg font-bold">+76</p>
+            <p className="text-red-200 text-lg font-bold">+{overBy}</p>
           </div>
           <div className="bg-white/10 backdrop-blur rounded-xl p-3 text-center border border-white/10">
             <p className="text-white/50 text-[10px]">Risk Level</p>
-            <p className="text-red-300 text-lg font-bold">CRITICAL</p>
+            <p className="text-red-300 text-lg font-bold">{riskLevel}</p>
           </div>
         </div>
         <div className="bg-white/10 backdrop-blur rounded-2xl p-4 w-full mb-6 border border-white/10">
@@ -988,6 +1434,7 @@ export function AddContactScreen({ nav, editingContact, onSave, loading }: { nav
   const [priority, setPriority] = useState(editingContact?.priority || 0)
   const [alertSms, setAlertSms] = useState(editingContact?.alertSms ?? true)
   const [shareLoc, setShareLoc] = useState(editingContact?.shareLocation ?? true)
+  const [phoneError, setPhoneError] = useState('')
 
   useEffect(() => {
     if (editingContact) {
@@ -1008,12 +1455,23 @@ export function AddContactScreen({ nav, editingContact, onSave, loading }: { nav
   }, [editingContact])
 
   const handleSave = async () => {
-    if (!name.trim() || !phone.trim()) return
-    if (onSave) {
-      await onSave({ name, phone, relationship, priority, alertSms, shareLocation: shareLoc })
+    if (!name.trim()) return
+    // Validate phone: 9–13 digits once non-digits are stripped (local or international)
+    const digits = phone.replace(/\D/g, '').replace(/^0+/, '')
+    if (digits.length < 9 || digits.length > 13) {
+      setPhoneError('Enter a valid phone number (e.g. 3XX XXXXXXX)')
+      return
+    }
+    setPhoneError('')
+    // Store as +92 local number unless already international; server re-normalizes to E.164
+    const normalized = phone.trim().startsWith('+') ? phone.trim() : `+92${digits}`
+    try {
+      if (onSave) {
+        await onSave({ name, phone: normalized, relationship, priority, alertSms, shareLocation: shareLoc })
+      }
       setSaved(true)
-    } else {
-      setSaved(true)
+    } catch {
+      setPhoneError('Could not save contact. Please try again.')
     }
   }
 
@@ -1047,9 +1505,10 @@ export function AddContactScreen({ nav, editingContact, onSave, loading }: { nav
                 <div className="flex items-center px-3 py-3 bg-white rounded-xl border border-safora-200 text-sm text-safora-600">+92</div>
                 <div className="relative flex-1">
                   <Phone className="absolute left-3.5 top-1/2 -translate-y-1/2 text-safora-400" size={18} />
-                  <input type="tel" placeholder="3XX XXXXXXX" className="safora-input !pl-10" value={phone} onChange={e => setPhone(e.target.value)} />
+                  <input type="tel" inputMode="numeric" maxLength={15} placeholder="3XX XXXXXXX" className="safora-input !pl-10" value={phone} onChange={e => { setPhone(e.target.value); if (phoneError) setPhoneError('') }} />
                 </div>
               </div>
+              {phoneError && <p className="text-red-500 text-xs mt-1.5">{phoneError}</p>}
             </div>
             <div>
               <label className="text-xs font-medium text-safora-500 mb-1.5 block">Relationship</label>
@@ -1062,9 +1521,8 @@ export function AddContactScreen({ nav, editingContact, onSave, loading }: { nav
               <label className="text-xs font-medium text-safora-500 mb-1.5 block">Priority Level</label>
               <div className="flex gap-2">
                 {['Primary', 'Secondary', 'Backup'].map((p, i) => (
-                  <button key={p} onClick={() => setPriority(2 - i)} className={`flex-1 py-3 rounded-xl text-xs font-medium transition-all ${
-                    (2 - i) === priority ? 'bg-safora-600 text-white shadow-md' : 'bg-white text-safora-500 border border-safora-200 hover:border-safora-400'
-                  }`}>
+                  <button key={p} onClick={() => setPriority(2 - i)} className={`flex-1 py-3 rounded-xl text-xs font-medium transition-all ${(2 - i) === priority ? 'bg-safora-600 text-white shadow-md' : 'bg-white text-safora-500 border border-safora-200 hover:border-safora-400'
+                    }`}>
                     {p}
                   </button>
                 ))}
@@ -1114,12 +1572,13 @@ export function AddContactScreen({ nav, editingContact, onSave, loading }: { nav
 /* ============================================================
    15. CAMERA MONITORING SCREEN
 ============================================================ */
-export function MonitoringScreen({ nav, activeTrip, onEndTrip, onTriggerSOS }: { nav: Nav; activeTrip?: any; onEndTrip?: () => void; onTriggerSOS?: () => void }) {
+export function MonitoringScreen({ nav, activeTrip, onEndTrip, onCancelTrip, onTriggerSOS, geoSpeed = 0, geoDistance = 0, geoTopSpeed = 0, speedLimit = 80, notifSettings, sendNotification, simulate = false, onToggleSimulate, onSimulateCrash }: { nav: Nav; activeTrip?: any; onEndTrip?: () => void; onCancelTrip?: () => void; onTriggerSOS?: () => void; geoSpeed?: number; geoDistance?: number; geoTopSpeed?: number; speedLimit?: number; notifSettings?: { drowsiness?: boolean; speed?: boolean; emergency?: boolean; sound?: boolean }; sendNotification?: (title: string, options?: { body?: string; tag?: string }) => void; simulate?: boolean; onToggleSimulate?: () => void; onSimulateCrash?: () => void }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [cameraActive, setCameraActive] = useState(false)
+  const [cameraError, setCameraError] = useState<string>('')
   const [timer, setTimer] = useState(0)
-  const [speed] = useState(61)
+  const speed = geoSpeed
   const [aiConnected, setAiConnected] = useState(false)
   const [alertState, setAlertState] = useState<'none' | 'drowsy' | 'distraction' | 'drunk'>('none')
   const [alertCount, setAlertCount] = useState({ drowsy: 0, distraction: 0, drunk: 0 })
@@ -1133,29 +1592,60 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onTriggerSOS }: {
     confidence: 0,
   })
 
-  const AI_SERVER = typeof window !== 'undefined' && window.location.hostname === 'localhost'
-    ? 'http://localhost:8000'
-    : 'https://mudassirkhan3232-safora-ai.hf.space'
+  // Configurable via NEXT_PUBLIC_AI_SERVER_URL; otherwise localhost in dev, hosted demo in prod.
+  const AI_SERVER =
+    process.env.NEXT_PUBLIC_AI_SERVER_URL ||
+    (typeof window !== 'undefined' && window.location.hostname === 'localhost'
+      ? 'http://localhost:8000'
+      : 'https://mudassirkhan3232-safora-ai.hf.space')
 
   // Start camera
-  useEffect(() => {
-    let stream: MediaStream | null = null
-    const startCamera = async () => {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: 640, height: 480 },
-        })
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream
-          setCameraActive(true)
-        }
-      } catch {
-        console.log('Camera not available')
+  const startCamera = async () => {
+    setCameraActive(false)
+    setCameraError('')
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setCameraError('This browser does not support camera access.')
+      return
+    }
+
+    const tryStream = async (constraints: MediaStreamConstraints) => {
+      const stream = await navigator.mediaDevices.getUserMedia(constraints)
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream
+        await videoRef.current.play().catch(() => { /* autoplay quirks */ })
+        setCameraActive(true)
       }
     }
+
+    try {
+      await tryStream({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } } })
+    } catch (e: any) {
+      console.error('Camera error, trying fallback:', e)
+      try {
+        await tryStream({ video: true })
+      } catch (e2: any) {
+        const name = e2?.name || e?.name || ''
+        let msg: string
+        if (name === 'NotAllowedError' || name === 'SecurityError') {
+          msg = 'Camera permission denied. Tap aA in the address bar → Website Settings → Camera → Allow.'
+        } else if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+          msg = 'No camera found. iOS Simulator: open Simulator menu → Features → Camera → choose a source.'
+        } else if (name === 'NotReadableError' || name === 'AbortError') {
+          msg = 'Camera is busy or unavailable. Close other apps using it and tap Restart Camera.'
+        } else {
+          msg = `Camera unavailable${name ? ` (${name})` : ''}. Tap Restart Camera.`
+        }
+        setCameraError(msg)
+      }
+    }
+  }
+
+  useEffect(() => {
     startCamera()
     return () => {
-      if (stream) {
+      if (videoRef.current && videoRef.current.srcObject) {
+        const stream = videoRef.current.srcObject as MediaStream
         stream.getTracks().forEach(t => t.stop())
       }
     }
@@ -1223,24 +1713,32 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onTriggerSOS }: {
                   setAlertCount(prev => {
                     const newCount = { ...prev, [prediction]: (prev[prediction as keyof typeof prev] || 0) + 1 }
 
-                    // DRUNK: 3 consecutive = immediate SOS
-                    if (prediction === 'drunk' && newCount.drunk >= 3 && !alertTriggeredRef.current) {
+                    // DRUNK: 5 consecutive = immediate SOS (always active — safety critical)
+                    if (prediction === 'drunk' && newCount.drunk >= 5 && !alertTriggeredRef.current) {
                       alertTriggeredRef.current = true
                       setAlertState('drunk')
                       setShowAlert(true)
-                      // Auto SOS after 5 seconds if not cancelled
+                      if (sendNotification && notifSettings?.emergency !== false) {
+                        sendNotification('IMPAIRED DRIVING DETECTED', { body: 'Emergency contacts will be notified.', tag: 'drunk-alert' })
+                      }
                     }
-                    // DROWSY: 5 consecutive = drowsy alert
-                    else if (prediction === 'drowsy' && newCount.drowsy >= 5) {
+                    // DROWSY: 5 consecutive = drowsy alert (respects setting)
+                    else if (prediction === 'drowsy' && newCount.drowsy >= 5 && notifSettings?.drowsiness !== false) {
                       setAlertState('drowsy')
                       setShowAlert(true)
-                      newCount.drowsy = 0 // reset
+                      newCount.drowsy = 0
+                      if (sendNotification) {
+                        sendNotification('Drowsiness Detected', { body: 'You appear tired. Please take a break.', tag: 'drowsy-alert' })
+                      }
                     }
-                    // DISTRACTION: 4 consecutive = distraction alert
-                    else if (prediction === 'distraction' && newCount.distraction >= 4) {
+                    // DISTRACTION: 4 consecutive = distraction alert (respects setting)
+                    else if (prediction === 'distraction' && newCount.distraction >= 4 && notifSettings?.drowsiness !== false) {
                       setAlertState('distraction')
                       setShowAlert(true)
-                      newCount.distraction = 0 // reset
+                      newCount.distraction = 0
+                      if (sendNotification) {
+                        sendNotification('Distraction Detected', { body: 'Please keep your eyes on the road!', tag: 'distraction-alert' })
+                      }
                     }
                     return newCount
                   })
@@ -1277,9 +1775,9 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onTriggerSOS }: {
     }
   }, [alertState, showAlert]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Play alert sound
+  // Play alert sound (respects sound setting)
   useEffect(() => {
-    if (showAlert && alertState !== 'none') {
+    if (showAlert && alertState !== 'none' && notifSettings?.sound !== false) {
       try {
         const ctx = new (window.AudioContext || (window as any).webkitAudioContext)()
         const osc = ctx.createOscillator()
@@ -1292,7 +1790,7 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onTriggerSOS }: {
         setTimeout(() => { osc.stop(); ctx.close() }, alertState === 'drunk' ? 2000 : 1000)
       } catch { /* silent */ }
     }
-  }, [showAlert, alertState])
+  }, [showAlert, alertState, notifSettings?.sound])
 
   const formatTime = (s: number) => {
     const m = Math.floor(s / 60)
@@ -1300,12 +1798,21 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onTriggerSOS }: {
     return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
   }
 
-  const speedPercent = Math.min((speed / 120) * 100, 100)
-  const speedLimitPercent = (80 / 120) * 100
+  const maxSpeedGauge = Math.max(140, geoTopSpeed + 20, speed + 20) // dynamic max based on actual speed
+  // speedLimit comes from the user's settings (prop), defaulting to 80 km/h
+  const speedPercent = Math.min((speed / maxSpeedGauge) * 100, 100)
+  const speedLimitPercent = (speedLimit / maxSpeedGauge) * 100
 
   const handleStop = async () => {
+    if (!confirm('End this trip and save the summary?')) return
     if (onEndTrip) await onEndTrip()
     nav('trip-summary')
+  }
+
+  const handleDiscard = () => {
+    if (!confirm('Discard this trip? It will be cancelled and not saved to your history.')) return
+    if (onCancelTrip) onCancelTrip()
+    else nav('dashboard')
   }
 
   return (
@@ -1324,8 +1831,25 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onTriggerSOS }: {
         />
 
         {!cameraActive && (
-          <div className="absolute inset-0 flex items-center justify-center bg-gray-800">
-            <p className="text-gray-400 text-sm">Starting camera...</p>
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-gray-800 px-6 text-center">
+            {cameraError ? (
+              <>
+                <AlertTriangle size={28} className="text-amber-400 mb-2" />
+                <p className="text-amber-200 text-sm font-medium mb-2">Camera unavailable</p>
+                <p className="text-gray-400 text-xs leading-relaxed mb-3">{cameraError}</p>
+                <button
+                  onClick={startCamera}
+                  className="px-4 py-2 bg-safora-600 text-white text-xs rounded-lg font-semibold hover:bg-safora-700 active:scale-95 transition-all"
+                >
+                  Restart Camera
+                </button>
+              </>
+            ) : (
+              <>
+                <Loader2 size={20} className="animate-spin text-safora-400 mb-2" />
+                <p className="text-gray-400 text-sm">Starting camera...</p>
+              </>
+            )}
           </div>
         )}
 
@@ -1374,15 +1898,25 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onTriggerSOS }: {
           </button>
         </div>
 
-        {/* AI Confidence Badge */}
-        <div className="absolute bottom-3 right-3 px-3 py-1.5 rounded-lg bg-black/60 backdrop-blur flex items-center gap-2">
-          <div className="flex gap-0.5">
-            {[1, 2, 3, 4].map(i => (
-              <div key={i} className={`w-1 rounded-full ${i <= Math.floor(aiData.confidence / 25) ? 'bg-green-400' : 'bg-gray-600'}`}
-                style={{ height: 6 + i * 3 }} />
-            ))}
+        <div className="absolute bottom-3 left-3 flex flex-col gap-2">
+          {/* AI Confidence Badge */}
+          <div className="px-3 py-1.5 rounded-lg bg-black/60 backdrop-blur flex items-center gap-2">
+            <div className="flex gap-0.5">
+              {[1, 2, 3, 4].map(i => (
+                <div key={i} className={`w-1 rounded-full ${i <= Math.floor(aiData.confidence / 25) ? 'bg-green-400' : 'bg-gray-600'}`}
+                  style={{ height: 6 + i * 3 }} />
+              ))}
+            </div>
+            <span className="text-white text-xs font-bold">AI: {aiData.confidence}%</span>
           </div>
-          <span className="text-white text-xs font-bold">AI: {aiData.confidence}%</span>
+
+          {/* Restart Camera Button */}
+          <button
+            onClick={startCamera}
+            className="px-3 py-1.5 rounded-lg bg-safora-600/80 backdrop-blur text-white text-[10px] font-bold flex items-center gap-1.5 active:scale-95 transition-transform"
+          >
+            <Bot size={12} /> Restart Camera
+          </button>
         </div>
       </div>
 
@@ -1396,8 +1930,8 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onTriggerSOS }: {
             background: alertState === 'drunk'
               ? 'rgba(220, 38, 38, 0.95)'
               : alertState === 'drowsy'
-              ? 'rgba(245, 158, 11, 0.95)'
-              : 'rgba(239, 68, 68, 0.9)',
+                ? 'rgba(245, 158, 11, 0.95)'
+                : 'rgba(239, 68, 68, 0.9)',
           }}
         >
           <div className="flex flex-col items-center px-8 text-center">
@@ -1419,8 +1953,8 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onTriggerSOS }: {
               {alertState === 'drunk'
                 ? 'Drunk driving detected! Emergency contacts will be notified in 5 seconds.'
                 : alertState === 'drowsy'
-                ? 'You appear tired. Please take a break for your safety.'
-                : 'Please keep your eyes on the road!'}
+                  ? 'You appear tired. Please take a break for your safety.'
+                  : 'Please keep your eyes on the road!'}
             </p>
 
             {alertState === 'drunk' && (
@@ -1504,6 +2038,18 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onTriggerSOS }: {
           </div>
         </div>
 
+        {/* Distance & Top Speed */}
+        <div className="grid grid-cols-2 gap-3 mb-4">
+          <div className="p-3.5 bg-blue-50 rounded-xl border border-blue-100">
+            <p className="text-[10px] text-blue-400 font-medium uppercase tracking-wider mb-1">DISTANCE</p>
+            <p className="text-base font-bold text-blue-700">{geoDistance} km</p>
+          </div>
+          <div className="p-3.5 bg-orange-50 rounded-xl border border-orange-100">
+            <p className="text-[10px] text-orange-400 font-medium uppercase tracking-wider mb-1">TOP SPEED</p>
+            <p className="text-base font-bold text-orange-700">{geoTopSpeed} km/h</p>
+          </div>
+        </div>
+
         {/* Speed Bar */}
         <div className="mb-4">
           <div className="relative h-2.5 bg-gray-100 rounded-full overflow-visible">
@@ -1523,8 +2069,8 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onTriggerSOS }: {
           </div>
           <div className="flex justify-between mt-1.5">
             <span className="text-[10px] text-gray-400">0</span>
-            <span className="text-[10px] text-red-500 font-semibold" style={{ marginLeft: `${speedLimitPercent - 10}%` }}>80 limit</span>
-            <span className="text-[10px] text-gray-400">120</span>
+            <span className="text-[10px] text-red-500 font-semibold" style={{ marginLeft: `${speedLimitPercent - 10}%` }}>{speedLimit} limit</span>
+            <span className="text-[10px] text-gray-400">{maxSpeedGauge}</span>
           </div>
         </div>
 
@@ -1532,9 +2078,8 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onTriggerSOS }: {
         <canvas ref={canvasRef} className="hidden" />
 
         {/* AI Status */}
-        <div className={`flex items-center gap-2 px-4 py-3 rounded-xl border mb-4 ${
-          aiConnected ? 'bg-green-50 border-green-100' : 'bg-amber-50 border-amber-100'
-        }`}>
+        <div className={`flex items-center gap-2 px-4 py-3 rounded-xl border mb-4 ${aiConnected ? 'bg-green-50 border-green-100' : 'bg-amber-50 border-amber-100'
+          }`}>
           <div className={`w-2.5 h-2.5 rounded-full animate-pulse ${aiConnected ? 'bg-green-500' : 'bg-amber-500'}`} />
           <span className={`text-xs font-medium ${aiConnected ? 'text-green-700' : 'text-amber-700'}`}>
             {aiConnected ? 'AI Model Active · Processing Frames' : 'AI Server Starting · Please wait...'}
@@ -1548,6 +2093,25 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onTriggerSOS }: {
           </button>
           <button onClick={onTriggerSOS} className="w-14 h-12 bg-red-100 rounded-xl flex items-center justify-center active:scale-95 transition-transform border border-red-200">
             <Shield size={22} className="text-red-500" />
+          </button>
+        </div>
+        <button onClick={handleDiscard} className="w-full mt-2 py-2 text-white/40 hover:text-white/70 text-xs font-medium transition-colors">
+          Discard trip (don&rsquo;t save)
+        </button>
+
+        {/* Demo controls — test speed/crash features without a moving phone */}
+        <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.03] p-3">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-white/80 text-xs font-semibold">Demo mode</p>
+              <p className="text-white/40 text-[10px]">Simulate driving speed (for testing on desktop)</p>
+            </div>
+            <button onClick={onToggleSimulate} className={`toggle-track ${simulate ? 'active' : ''}`}>
+              <div className="toggle-thumb" />
+            </button>
+          </div>
+          <button onClick={onSimulateCrash} className="w-full mt-2.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-white/70 text-xs font-medium transition-colors">
+            Simulate crash
           </button>
         </div>
       </div>

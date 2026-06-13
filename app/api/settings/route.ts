@@ -52,7 +52,7 @@ export async function PUT(req: NextRequest) {
     const settings = await UserSettings.findOneAndUpdate(
       { userId: user.id },
       { $set: updateData },
-      { new: true, upsert: true }
+      { returnDocument: 'after', upsert: true }
     )
 
     return NextResponse.json({ success: true, data: settings })

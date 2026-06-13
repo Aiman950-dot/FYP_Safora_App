@@ -3,19 +3,29 @@ node_modules/
 .next/
 out/
 
-# env files
+# env files — match every variant (.env, .env.local, .env.local.bak, .env.*.local …)
 .env
-.env.local
-.env.production.local
+.env*
+!.env.example
 
 # vercel
 .vercel
 
 # misc
 .DS_Store
+**/.DS_Store
+__MACOSX/
+**/__MACOSX/
+Thumbs.db
 *.tsbuildinfo
+*.log
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
 
 # python
 ai-server/__pycache__/
 ai-server/*.pyc
 venv/
+.env*.local

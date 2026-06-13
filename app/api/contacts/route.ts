@@ -3,6 +3,7 @@ import { connectDB } from '@/lib/db'
 import EmergencyContact from '@/lib/models/EmergencyContact'
 import { requireAuth } from '@/lib/auth'
 import { contactSchema } from '@/lib/validators'
+import { normalizePhone } from '@/lib/phone'
 
 export async function GET() {
   try {
@@ -29,7 +30,7 @@ export async function POST(req: NextRequest) {
     }
 
     await connectDB()
-    const contact = await EmergencyContact.create({ ...parsed.data, userId: user.id })
+    const contact = await EmergencyContact.create({ ...parsed.data, phone: normalizePhone(parsed.data.phone), userId: user.id })
     return NextResponse.json({ success: true, data: contact }, { status: 201 })
   } catch (error: unknown) {
     if (error instanceof Error && error.message === 'Unauthorized') {

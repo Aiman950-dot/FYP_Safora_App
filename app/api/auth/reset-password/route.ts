@@ -3,9 +3,18 @@ import bcrypt from 'bcryptjs'
 import { connectDB } from '@/lib/db'
 import User from '@/lib/models/User'
 import { resetPasswordSchema } from '@/lib/validators'
+import { rateLimitFromRequest } from '@/lib/rateLimit'
 
 export async function POST(req: NextRequest) {
   try {
+    // 10 attempts per IP per hour to brute-force a token
+    const rl = await rateLimitFromRequest(req, 'reset-password', 10, 60 * 60 * 1000)
+    if (!rl.ok) {
+      return NextResponse.json(
+        { success: false, error: 'Too many attempts. Please try again later.' },
+        { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } },
+      )
+    }
     const body = await req.json()
     const parsed = resetPasswordSchema.safeParse(body)
     if (!parsed.success) {

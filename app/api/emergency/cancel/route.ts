@@ -3,6 +3,7 @@ import { connectDB } from '@/lib/db'
 import EmergencyContact from '@/lib/models/EmergencyContact'
 import { requireAuth } from '@/lib/auth'
 import { sendSMS } from '@/lib/twilio'
+import { normalizePhone } from '@/lib/phone'
 
 export async function POST() {
   try {
@@ -13,7 +14,7 @@ export async function POST() {
 
     for (const contact of contacts) {
       await sendSMS({
-        to: contact.phone,
+        to: normalizePhone(contact.phone),
         body: `✅ SAFORA: ${user.name} has cancelled the emergency alert. They are safe.`,
       })
     }

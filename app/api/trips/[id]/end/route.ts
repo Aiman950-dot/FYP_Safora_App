@@ -11,7 +11,7 @@ export async function PUT(_req: NextRequest, { params }: { params: { id: string 
     const trip = await Trip.findOneAndUpdate(
       { _id: params.id, userId: user.id, status: 'active' },
       { status: 'completed', endTime: new Date() },
-      { new: true }
+      { returnDocument: 'after' }
     )
 
     if (!trip) {

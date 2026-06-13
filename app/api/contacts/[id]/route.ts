@@ -3,6 +3,7 @@ import { connectDB } from '@/lib/db'
 import EmergencyContact from '@/lib/models/EmergencyContact'
 import { requireAuth } from '@/lib/auth'
 import { contactSchema } from '@/lib/validators'
+import { normalizePhone } from '@/lib/phone'
 
 export async function PUT(req: NextRequest, { params }: { params: { id: string } }) {
   try {
@@ -16,8 +17,8 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
     await connectDB()
     const contact = await EmergencyContact.findOneAndUpdate(
       { _id: params.id, userId: user.id },
-      { $set: parsed.data },
-      { new: true }
+      { $set: { ...parsed.data, phone: normalizePhone(parsed.data.phone) } },
+      { returnDocument: 'after' }
     )
 
     if (!contact) {

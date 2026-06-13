@@ -47,6 +47,14 @@ export function useTrip() {
     return res
   }
 
+  const cancelTrip = async (tripId: string) => {
+    const res = await put<ITrip>(`/api/trips/${tripId}/cancel`, {})
+    if (res.success) {
+      setActiveTrip(null)
+    }
+    return res
+  }
+
   const updateTrip = async (tripId: string, data: Record<string, unknown>) => {
     const res = await put<ITrip>(`/api/trips/${tripId}/update`, data)
     if (res.success && res.data) {
@@ -59,5 +67,5 @@ export function useTrip() {
     return await post(`/api/trips/${tripId}/events`, data)
   }
 
-  return { activeTrip, trips, stats, loading, fetchTrips, fetchStats, startTrip, endTrip, updateTrip, addEvent }
+  return { activeTrip, trips, stats, loading, fetchTrips, fetchStats, startTrip, endTrip, cancelTrip, updateTrip, addEvent }
 }

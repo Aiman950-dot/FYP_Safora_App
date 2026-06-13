@@ -8,11 +8,14 @@ export async function POST() {
     const user = await requireAuth()
     await connectDB()
 
-    // End any currently active trip
-    await Trip.updateMany(
-      { userId: user.id, status: 'active' },
-      { status: 'cancelled', endTime: new Date() }
-    )
+    // Check for existing active trip
+    const activeTrip = await Trip.findOne({ userId: user.id, status: 'active' })
+    if (activeTrip) {
+      return NextResponse.json(
+        { success: false, error: 'You already have an active trip. End it before starting a new one.', data: activeTrip },
+        { status: 409 }
+      )
+    }
 
     const trip = await Trip.create({
       userId: user.id,

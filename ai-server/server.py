@@ -1,26 +1,43 @@
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from contextlib import asynccontextmanager
+from collections import deque
 import base64
 import numpy as np
 import cv2
-from ultralytics import YOLO
 import os
+from typing import List, Optional
 
-app = FastAPI(title="SAFORA AI Server")
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# ── 1. Setup Environment & Backend ──────────────────────────────────────────
+try:
+    from dotenv import load_dotenv
+    _env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env.local")
+    load_dotenv(_env_path)
+except ImportError:
+    pass
 
-# Load model
-MODEL_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "driver_training", "saved_models", "driver_behavior_4class_model.pt")
-model = None
+# Choose Model Type: YOLO or LSTM
+# Note: For LSTM on Python 3.14, we must use the Torch backend for Keras
+MODEL_TYPE = os.environ.get("MODEL_TYPE", "YOLO").upper()
+if MODEL_TYPE == "LSTM":
+    os.environ["KERAS_BACKEND"] = "torch"
 
+from ultralytics import YOLO
+
+# ── 2. Configuration ────────────────────────────────────────────────────────
+MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "driver_training")
+
+if MODEL_TYPE == "YOLO":
+    DEFAULT_PATH = os.path.join(MODEL_DIR, "saved_models", "driver_behavior_4class_model.pt")
+else:
+    DEFAULT_PATH = os.path.join(MODEL_DIR, "saved_models", "lstm_driver_45frames.h5")
+
+MODEL_PATH = os.environ.get("MODEL_PATH", DEFAULT_PATH)
+ALLOWED_ORIGINS = os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",")
+
+# ── 3. State & Models ───────────────────────────────────────────────────────
 CLASS_NAMES = {0: "drowsy", 1: "distraction", 2: "drunk", 3: "normal"}
 CLASS_MOODS = {
     "drowsy": {"mood": "Tired", "emoji": "😴", "alertness": "Low"},
@@ -29,32 +46,96 @@ CLASS_MOODS = {
     "normal": {"mood": "Alert", "emoji": "😊", "alertness": "High"},
 }
 
+ai_model = None
+LSTM_FRAME_COUNT = 45
+frame_buffer = deque(maxlen=LSTM_FRAME_COUNT)
 
-def get_model():
-    global model
-    if model is None:
-        if os.path.exists(MODEL_PATH):
-            model = YOLO(MODEL_PATH)
-            print(f"Model loaded from {MODEL_PATH}")
+def load_ai_model():
+    """Unified model loader for YOLO and Keras-LSTM."""
+    global ai_model
+    if not os.path.exists(MODEL_PATH):
+        print(f"❌ ERROR: Model file not found at: {MODEL_PATH}")
+        return
+
+    try:
+        if MODEL_TYPE == "YOLO":
+            ai_model = YOLO(MODEL_PATH)
+            print(f"✅ YOLO model loaded successfully from {MODEL_PATH}")
         else:
-            # Try alternative paths
-            alt_paths = [
-                "/Users/mudassir/driver_training/saved_models/driver_behavior_4class_model.pt",
-                "/Users/mudassir/driver_training/runs/driver_behavior_4class_full/weights/best.pt",
-            ]
-            for p in alt_paths:
-                if os.path.exists(p):
-                    model = YOLO(p)
-                    print(f"Model loaded from {p}")
-                    break
-            if model is None:
-                print("WARNING: No model file found!")
-    return model
+            import keras
+            ai_model = keras.models.load_model(MODEL_PATH, compile=False)
+            print(f"✅ LSTM model loaded (Keras 3 + Torch Backend) from {MODEL_PATH}")
+    except Exception as e:
+        print(f"❌ CRITICAL ERROR loading model: {e}")
 
+# ── 4. Inference Logic ──────────────────────────────────────────────────────
+
+def run_yolo_inference(img: np.ndarray):
+    if ai_model is None: return "normal", 0.0, []
+    
+    results = ai_model(img, imgsz=320, conf=0.5, verbose=False)
+    all_detections = []
+    best_class, best_conf = "normal", 0.0
+
+    for r in results:
+        if r.boxes:
+            for box in r.boxes:
+                cls_id = int(box.cls[0])
+                conf = float(box.conf[0])
+                name = CLASS_NAMES.get(cls_id, "unknown")
+                all_detections.append({"class": name, "confidence": round(conf, 3), "bbox": box.xyxy[0].tolist()})
+                if conf > best_conf:
+                    best_conf, best_class = conf, name
+    return best_class, best_conf, all_detections
+
+def run_lstm_inference(img: np.ndarray):
+    if ai_model is None: return "normal", 0.0, []
+    
+    # 1. Add current frame features to ring buffer
+    # Basic feature extraction: Resize and flatten
+    feat = cv2.resize(img, (64, 64)).astype(np.float32) / 255.0
+    frame_buffer.append(feat.flatten())
+
+    if len(frame_buffer) < LSTM_FRAME_COUNT:
+        return None  # Still warming up
+
+    # 2. Predict on the sequence
+    try:
+        import torch
+        sequence = np.array(list(frame_buffer), dtype=np.float32)
+        sequence = np.expand_dims(sequence, axis=0) # (1, 45, F)
+        
+        # Predict using Keras (with Torch backend)
+        preds = ai_model.predict(sequence, verbose=0)[0]
+        best_idx = np.argmax(preds)
+        best_conf = float(preds[best_idx])
+        best_class = CLASS_NAMES.get(best_idx, "normal")
+        
+        all_detections = [{"class": CLASS_NAMES[i], "confidence": round(float(preds[i]), 3)} for i in range(len(preds))]
+        return best_class, best_conf, all_detections
+    except Exception as e:
+        print(f"LSTM Inference error: {e}")
+        return "normal", 0.0, []
+
+# ── 5. API Backend ──────────────────────────────────────────────────────────
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    load_ai_model()
+    yield
+
+app = FastAPI(title="SAFORA AI Server", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 class FrameRequest(BaseModel):
-    image: str  # base64 encoded image
-
+    image: str
 
 class PredictionResponse(BaseModel):
     success: bool
@@ -66,99 +147,50 @@ class PredictionResponse(BaseModel):
     eyes: str
     all_detections: list
 
-
-@app.on_event("startup")
-async def startup():
-    get_model()
-
-
 @app.get("/health")
 async def health():
-    return {"status": "ok", "model_loaded": model is not None}
+    return {"status": "ok", "model_loaded": ai_model is not None, "model_type": MODEL_TYPE, "buffer": len(frame_buffer)}
 
+@app.post("/reset")
+async def reset():
+    frame_buffer.clear()
+    return {"status": "buffer cleared"}
 
 @app.post("/predict", response_model=PredictionResponse)
 async def predict(req: FrameRequest):
-    m = get_model()
-    if m is None:
-        return PredictionResponse(
-            success=False,
-            prediction="normal",
-            confidence=0,
-            mood="Unknown",
-            emoji="❓",
-            alertness="Unknown",
-            eyes="Unknown",
-            all_detections=[],
-        )
-
     try:
-        # Decode base64 image
-        img_data = req.image
-        if "," in img_data:
-            img_data = img_data.split(",")[1]
+        # Decode image
+        data = req.image.split(",")[1] if "," in req.image else req.image
+        img_bytes = base64.b64decode(data)
+        img = cv2.imdecode(np.frombuffer(img_bytes, np.uint8), cv2.IMREAD_COLOR)
 
-        img_bytes = base64.b64decode(img_data)
-        nparr = np.frombuffer(img_bytes, np.uint8)
-        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        if img is None: raise ValueError("Invalid image")
 
-        if img is None:
-            return PredictionResponse(
-                success=False, prediction="normal", confidence=0,
-                mood="Alert", emoji="😊", alertness="High", eyes="Open",
-                all_detections=[],
-            )
+        # Inference
+        if MODEL_TYPE == "YOLO":
+            res = run_yolo_inference(img)
+        else:
+            res = run_lstm_inference(img)
+            if res is None: # Cooling down / Warming up
+                return PredictionResponse(success=False, prediction="normal", confidence=0, mood="Warming up...", emoji="⏳", alertness="--", eyes="--", all_detections=[])
 
-        # Run inference
-        results = m(img, imgsz=320, conf=0.5, verbose=False)
-
-        all_detections = []
-        best_class = "normal"
-        best_conf = 0.0
-
-        for r in results:
-            if r.boxes is not None and len(r.boxes) > 0:
-                for box in r.boxes:
-                    cls_id = int(box.cls[0])
-                    conf = float(box.conf[0])
-                    cls_name = CLASS_NAMES.get(cls_id, "unknown")
-                    all_detections.append({
-                        "class": cls_name,
-                        "confidence": round(conf, 3),
-                        "bbox": box.xyxy[0].tolist(),
-                    })
-                    if conf > best_conf:
-                        best_conf = conf
-                        best_class = cls_name
-
-        mood_data = CLASS_MOODS.get(best_class, CLASS_MOODS["normal"])
-
-        # Determine eyes state based on class
+        best_class, best_conf, detections = res
+        mood_cfg = CLASS_MOODS.get(best_class, CLASS_MOODS["normal"])
+        
+        # Eye state logic
         eyes = "Open"
-        if best_class == "drowsy" and best_conf > 0.7:
-            eyes = "Closing"
-        elif best_class == "drunk":
-            eyes = "Impaired"
+        if best_class == "drowsy" and best_conf > 0.7: eyes = "Closing"
+        elif best_class == "drunk": eyes = "Impaired"
 
         return PredictionResponse(
-            success=True,
-            prediction=best_class,
-            confidence=round(best_conf * 100, 1),
-            mood=mood_data["mood"],
-            emoji=mood_data["emoji"],
-            alertness=mood_data["alertness"],
-            eyes=eyes,
-            all_detections=all_detections,
+            success=True, prediction=best_class, confidence=round(best_conf * 100, 1),
+            mood=mood_cfg["mood"], emoji=mood_cfg["emoji"], alertness=mood_cfg["alertness"],
+            eyes=eyes, all_detections=detections
         )
 
     except Exception as e:
-        print(f"Prediction error: {e}")
-        return PredictionResponse(
-            success=False, prediction="normal", confidence=0,
-            mood="Alert", emoji="😊", alertness="High", eyes="Open",
-            all_detections=[],
-        )
-
+        print(f"API Error: {e}")
+        return PredictionResponse(success=False, prediction="normal", confidence=0, mood="Error", emoji="❌", alertness="--", eyes="--", all_detections=[])
 
 if __name__ == "__main__":
     import uvicorn

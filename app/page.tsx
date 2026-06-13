@@ -1,7 +1,7 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { useState, useEffect, useCallback, useRef } from 'react'
+import { motion } from 'framer-motion'
 import { useSession, signOut } from 'next-auth/react'
 import {
   Mail, Lock, User, Eye, EyeOff, Phone, Plus, Edit3, Trash2,
@@ -11,13 +11,13 @@ import {
   Volume2, Route, Star, Calendar, TrendingUp, CheckCircle2, KeyRound,
   Send, Zap, Coffee, Navigation, Share2, HelpCircle, Info,
   Globe, ChevronDown, Fuel, MapPinned, Car, CircleAlert, TriangleAlert,
-  FileText, Languages, ExternalLink, MessageCircle, Bot, Loader2
+  FileText, Languages, ExternalLink, MessageCircle, Bot, Loader2, LogOut
 } from 'lucide-react'
 import { Logo, LogoIcon } from '@/components/Logo'
 import { BottomNav } from '@/components/BottomNav'
 import {
   OnboardingScreen, OTPScreen, TripSummaryScreen, AIChatScreen,
-  SpeedAlertScreen, HighSpeedAlertScreen, RestStopScreen, CrashDetectionScreen,
+  SpeedAlertScreen, HighSpeedAlertScreen, RestStopScreen, CrashDetectionScreen, useCrashDetection,
   LiveLocationScreen, HelpScreen, AboutScreen, ChangePasswordScreen,
   LanguageScreen, AddContactScreen, MonitoringScreen
 } from '@/components/NewScreens'
@@ -26,7 +26,11 @@ import { useContacts } from '@/hooks/useContacts'
 import { useTrip } from '@/hooks/useTrip'
 import { useSettings } from '@/hooks/useSettings'
 import { useApi } from '@/hooks/useApi'
+import { useAudioPlayer, formatTime, PLAYLIST } from '@/hooks/useAudioPlayer'
 import type { IEmergencyContact } from '@/types'
+import { useGeolocation } from '@/hooks/useGeolocation'
+import { useNotification } from '@/hooks/useNotification'
+import { t, getDirection } from '@/lib/i18n'
 
 type Screen =
   | 'splash' | 'onboarding'
@@ -38,13 +42,13 @@ type Screen =
   | 'ai-chat' | 'trip-summary' | 'live-location'
   | 'settings' | 'profile' | 'notifications' | 'history'
   | 'help' | 'about' | 'change-password' | 'language'
-  | 'monitoring'
+  | 'monitoring' | 'privacy-policy' | 'terms-of-service'
 
 export default function SaforaApp() {
   const { data: session, status: sessionStatus } = useSession()
   const auth = useAuth()
   const { contacts, fetchContacts, addContact, updateContact, deleteContact, loading: contactsLoading } = useContacts()
-  const { activeTrip, trips, stats, fetchTrips, fetchStats, startTrip, endTrip, updateTrip, addEvent } = useTrip()
+  const { activeTrip, trips, stats, fetchTrips, fetchStats, startTrip, endTrip, cancelTrip, updateTrip, addEvent } = useTrip()
   const { settings, fetchSettings, updateSettings } = useSettings()
   const { get, put, post, loading: apiLoading } = useApi()
 
@@ -52,22 +56,79 @@ export default function SaforaApp() {
   const [showPassword, setShowPassword] = useState(false)
   const [countdown, setCountdown] = useState(10)
   const [toggles, setToggles] = useState({ alert: true, call: false })
-  const [speed, setSpeed] = useState(0)
+  const geo = useGeolocation(!!activeTrip)
+  const { requestPermission, sendNotification } = useNotification()
+  const lang = settings?.language || 'en'
+  const [crashImpactG, setCrashImpactG] = useState(0)
+
+  // Crash detection — auto-navigate to crash screen on impact
+  const handleCrashDetected = useCallback((impactG: number) => {
+    setCrashImpactG(impactG)
+    setCurrentScreen('crash-detection')
+    sendNotification('CRASH DETECTED!', { body: `Impact of ${impactG.toFixed(1)}G detected. Respond within 15 seconds.`, tag: 'crash' })
+  }, [sendNotification])
+  useCrashDetection(!!activeTrip, handleCrashDetected)
+
+  // Throttle TripEvent writes — at most one event per type per 60s
+  const lastEventAtRef = useRef<Record<string, number>>({})
+  const recordTripEvent = useCallback(async (
+    type: 'speed' | 'crash' | 'rest_suggestion' | 'distraction' | 'drowsiness',
+    severity: 'low' | 'medium' | 'high' | 'critical',
+    message: string,
+    data: Record<string, unknown> = {},
+  ) => {
+    if (!activeTrip?._id) return
+    const now = Date.now()
+    if ((lastEventAtRef.current[type] || 0) > now - 60_000) return
+    lastEventAtRef.current[type] = now
+    try {
+      await post(`/api/trips/${activeTrip._id}/events`, { type, severity, message, data })
+    } catch { /* silent */ }
+  }, [activeTrip?._id, post])
+
+  // Auto speed alerts during active trip
+  useEffect(() => {
+    if (!activeTrip || !geo.speed) return
+    const speedLimit = settings?.speedLimit ?? 80
+    if (geo.speed > 150 && currentScreen !== 'high-speed-alert' && currentScreen !== 'crash-detection') {
+      setCurrentScreen('high-speed-alert')
+      recordTripEvent('speed', 'critical', `Dangerous speed: ${Math.round(geo.speed)} km/h`, { speed: geo.speed, limit: speedLimit })
+    } else if (geo.speed > speedLimit && geo.speed <= 150 && currentScreen === 'monitoring') {
+      setCurrentScreen('speed-alert')
+      recordTripEvent('speed', 'medium', `Over speed limit: ${Math.round(geo.speed)} km/h`, { speed: geo.speed, limit: speedLimit })
+    }
+  }, [geo.speed, activeTrip, currentScreen, recordTripEvent])
+
   const [installPrompt, setInstallPrompt] = useState<any>(null)
   const [showInstallBanner, setShowInstallBanner] = useState(false)
+  const [isIOS, setIsIOS] = useState(false)
 
   // Auth form state
   const [signupEmail, setSignupEmail] = useState('')
+  const [fallbackOtp, setFallbackOtp] = useState('')
   const [signupPassword, setSignupPassword] = useState('')
   const [editingContact, setEditingContact] = useState<IEmergencyContact | null>(null)
   const [userProfile, setUserProfile] = useState<any>(null)
 
-  // Capture install prompt
+  // Capture install prompt (Chrome/Android). iOS Safari never fires this event,
+  // so we detect iOS separately and show a manual "Add to Home Screen" hint.
   useEffect(() => {
+    const ua = navigator.userAgent
+    const iOS = /iPad|iPhone|iPod/.test(ua) ||
+      (ua.includes('Macintosh') && (navigator as any).maxTouchPoints > 1)
+    const standalone = (navigator as any).standalone === true ||
+      window.matchMedia('(display-mode: standalone)').matches
+    const dismissed = typeof localStorage !== 'undefined' && localStorage.getItem('safora_install_dismissed') === '1'
+
+    if (iOS && !standalone && !dismissed) {
+      setIsIOS(true)
+      setShowInstallBanner(true)
+    }
+
     const handler = (e: any) => {
       e.preventDefault()
       setInstallPrompt(e)
-      setShowInstallBanner(true)
+      if (!standalone && !dismissed) setShowInstallBanner(true)
     }
     window.addEventListener('beforeinstallprompt', handler)
     return () => window.removeEventListener('beforeinstallprompt', handler)
@@ -92,6 +153,7 @@ export default function SaforaApp() {
       fetchStats()
       fetchSettings()
       loadProfile()
+      requestPermission() // Request push notification permission
     }
   }, [session]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -117,15 +179,19 @@ export default function SaforaApp() {
     }
   }, [currentScreen, countdown])
 
-  // Animate speed on dashboard
+  // Send GPS data to trip API periodically
   useEffect(() => {
-    if (currentScreen === 'dashboard') {
-      const t = setTimeout(() => setSpeed(65), 500)
-      return () => clearTimeout(t)
-    } else {
-      setSpeed(0)
-    }
-  }, [currentScreen])
+    if (!activeTrip || !geo.active || !geo.lat || !geo.lng) return
+    const interval = setInterval(() => {
+      updateTrip(activeTrip._id, {
+        distance: geo.distance,
+        topSpeed: geo.topSpeed,
+        avgSpeed: geo.avgSpeed,
+        location: { lat: geo.lat!, lng: geo.lng! },
+      })
+    }, 10000) // every 10 seconds
+    return () => clearInterval(interval)
+  }, [activeTrip, geo.active, geo.lat, geo.lng, geo.distance, geo.topSpeed, geo.avgSpeed, updateTrip])
 
   // Update settings toggles from API
   useEffect(() => {
@@ -146,9 +212,21 @@ export default function SaforaApp() {
   const handleSignUp = async (name: string, email: string, password: string) => {
     const result = await auth.signup(name, email, password)
     if (result) {
-      setSignupEmail(email)
-      setSignupPassword(password)
-      nav('otp')
+      if (result.requireOTP) {
+        // Email sent — go to OTP verification
+        setSignupEmail(email)
+        setSignupPassword(password)
+        setFallbackOtp('')
+        nav('otp')
+      } else {
+        // Auto-verified — direct login
+        const signedIn = await auth.signin(email, password)
+        if (signedIn) {
+          nav('dashboard')
+        } else {
+          nav('signin')
+        }
+      }
     }
   }
 
@@ -173,7 +251,11 @@ export default function SaforaApp() {
   }
 
   const handleResendOTP = async () => {
-    return await auth.resendOTP(signupEmail)
+    const result = await auth.resendOTP(signupEmail)
+    if (typeof result === 'string') {
+      setFallbackOtp(result)
+    }
+    return !!result
   }
 
   const handleForgotPassword = async (email: string) => {
@@ -184,6 +266,17 @@ export default function SaforaApp() {
     await signOut({ redirect: false })
     setUserProfile(null)
     nav('welcome')
+  }
+
+  const handleDeleteAccount = async () => {
+    if (!confirm('Permanently delete your account and all data (trips, contacts, history)? This cannot be undone.')) return
+    const ok = await auth.deleteAccount()
+    if (ok) {
+      setUserProfile(null)
+      nav('welcome')
+    } else {
+      alert('Could not delete account. Please try again.')
+    }
   }
 
   // Contact handlers
@@ -240,7 +333,15 @@ export default function SaforaApp() {
 
   // Emergency handlers
   const handleTriggerSOS = async () => {
-    await post('/api/emergency/trigger', {})
+    const res = await post('/api/emergency/trigger', {})
+    if (!res.success) {
+      // Surface the failure to the user instead of silently "succeeding".
+      // 0-contacts is the common case — bounce them to the contact list.
+      const code = (res.data as any)?.code
+      const msg = res.error || 'Could not trigger SOS.'
+      if (typeof window !== 'undefined') alert(msg)
+      if (code === 'NO_CONTACTS') nav('contact-list')
+    }
   }
 
   const handleCancelSOS = async () => {
@@ -250,14 +351,30 @@ export default function SaforaApp() {
 
   // Trip handlers
   const handleStartTrip = async () => {
+    geo.reset()
     await startTrip()
   }
 
   const handleEndTrip = async () => {
     if (activeTrip) {
+      // Save final GPS data before ending
+      if (geo.distance > 0) {
+        await updateTrip(activeTrip._id, {
+          distance: geo.distance,
+          topSpeed: geo.topSpeed,
+          avgSpeed: geo.avgSpeed,
+        })
+      }
       await endTrip(activeTrip._id)
       await fetchStats()
     }
+  }
+
+  const handleCancelTrip = async () => {
+    if (activeTrip) {
+      await cancelTrip(activeTrip._id)
+    }
+    nav('dashboard')
   }
 
   return (
@@ -271,16 +388,30 @@ export default function SaforaApp() {
             </div>
             <div>
               <p className="text-white text-sm font-bold">Install SAFORA App</p>
-              <p className="text-white/70 text-xs">Add to home screen</p>
+              <p className="text-white/70 text-xs">
+                {isIOS && !installPrompt
+                  ? 'Tap Share → Add to Home Screen'
+                  : 'Add to home screen'}
+              </p>
             </div>
           </div>
           <div className="flex gap-2">
-            <button onClick={() => setShowInstallBanner(false)} className="text-white/60 text-xs px-2 py-1">Later</button>
-            <button onClick={handleInstall} className="bg-white text-safora-700 text-xs font-bold px-4 py-1.5 rounded-full">Install</button>
+            <button
+              onClick={() => {
+                setShowInstallBanner(false)
+                try { localStorage.setItem('safora_install_dismissed', '1') } catch { /* silent */ }
+              }}
+              className="text-white/60 text-xs px-2 py-1"
+            >
+              Later
+            </button>
+            {!(isIOS && !installPrompt) && (
+              <button onClick={handleInstall} className="bg-white text-safora-700 text-xs font-bold px-4 py-1.5 rounded-full">Install</button>
+            )}
           </div>
         </motion.div>
       )}
-      <AnimatePresence mode="wait">
+      <>
         {currentScreen === 'splash' && <SplashScreen key="splash" onDone={() => nav(sessionStatus === 'authenticated' ? 'dashboard' : 'onboarding')} />}
         {currentScreen === 'onboarding' && <OnboardingScreen key="ob" nav={nav} />}
         {currentScreen === 'welcome' && <WelcomeScreen key="welcome" nav={nav} />}
@@ -288,33 +419,35 @@ export default function SaforaApp() {
         {currentScreen === 'signup' && <SignUpScreen key="signup" nav={nav} showPassword={showPassword} setShowPassword={setShowPassword} onSubmit={handleSignUp} error={auth.error} loading={auth.loading} />}
         {currentScreen === 'forgot-password' && <ForgotPasswordScreen key="fp" nav={nav} onSubmit={handleForgotPassword} error={auth.error} loading={auth.loading} />}
         {currentScreen === 'otp' && <OTPScreen key="otp" nav={nav} email={signupEmail} onVerify={handleVerifyOTP} onResend={handleResendOTP} error={auth.error} loading={auth.loading} />}
-        {currentScreen === 'emergency-setup' && <EmergencySetupScreen key="es" nav={nav} toggles={toggles} setToggles={setToggles} onToggle={handleToggleEmergency} />}
+        {currentScreen === 'emergency-setup' && <EmergencySetupScreen key="es" nav={nav} toggles={toggles} setToggles={setToggles} onToggle={handleToggleEmergency} onSaveContact={handleSaveContact} />}
         {currentScreen === 'contact-list' && <ContactListScreen key="cl" nav={nav} contacts={contacts} onDelete={handleDeleteContact} onEdit={handleEditContact} loading={contactsLoading} />}
         {currentScreen === 'add-contact' && <AddContactScreen key="ac2" nav={nav} editingContact={editingContact} onSave={handleSaveContact} loading={contactsLoading} />}
         {currentScreen === 'location-permission' && <LocationPermScreen key="lp" nav={nav} />}
         {currentScreen === 'camera-permission' && <CameraPermScreen key="cp" nav={nav} />}
-        {currentScreen === 'dashboard' && <DashboardScreen key="db" nav={nav} speed={speed} activeTrip={activeTrip} onStartTrip={handleStartTrip} onEndTrip={handleEndTrip} userProfile={userProfile} />}
+        {currentScreen === 'dashboard' && <DashboardScreen key="db" nav={nav} speed={geo.speed} distance={geo.distance} activeTrip={activeTrip} onStartTrip={handleStartTrip} onEndTrip={handleEndTrip} userProfile={userProfile} />}
         {currentScreen === 'alert' && <AlertScreen key="al" nav={nav} />}
         {currentScreen === 'emergency-call' && <EmergencyCallScreen key="ec" nav={nav} onTriggerSOS={handleTriggerSOS} contacts={contacts} />}
         {currentScreen === 'no-response' && <NoResponseScreen key="nr" nav={nav} countdown={countdown} onCancel={handleCancelSOS} onTriggerSOS={handleTriggerSOS} />}
         {currentScreen === 'music-player' && <MusicPlayerScreen key="mp" nav={nav} />}
-        {currentScreen === 'speed-alert' && <SpeedAlertScreen key="sa" nav={nav} />}
-        {currentScreen === 'high-speed-alert' && <HighSpeedAlertScreen key="hsa" nav={nav} />}
+        {currentScreen === 'speed-alert' && <SpeedAlertScreen key="sa" nav={nav} currentSpeed={geo.speed} speedLimit={settings?.speedLimit ?? 80} />}
+        {currentScreen === 'high-speed-alert' && <HighSpeedAlertScreen key="hsa" nav={nav} currentSpeed={geo.speed} speedLimit={settings?.speedLimit ?? 80} onTriggerSOS={handleTriggerSOS} />}
         {currentScreen === 'rest-stop' && <RestStopScreen key="rs" nav={nav} />}
-        {currentScreen === 'crash-detection' && <CrashDetectionScreen key="cd" nav={nav} onTriggerSOS={handleTriggerSOS} />}
+        {currentScreen === 'crash-detection' && <CrashDetectionScreen key="cd" nav={nav} onTriggerSOS={handleTriggerSOS} impactG={crashImpactG} activeTripId={activeTrip?._id} />}
         {currentScreen === 'ai-chat' && <AIChatScreen key="ac" nav={nav} />}
         {currentScreen === 'trip-summary' && <TripSummaryScreen key="ts" nav={nav} trips={trips} />}
         {currentScreen === 'live-location' && <LiveLocationScreen key="ll" nav={nav} contacts={contacts} />}
-        {currentScreen === 'settings' && <SettingsScreen key="st" nav={nav} userProfile={userProfile} onLogout={handleLogout} />}
+        {currentScreen === 'settings' && <SettingsScreen key="st" nav={nav} userProfile={userProfile} onLogout={handleLogout} onDeleteAccount={handleDeleteAccount} />}
         {currentScreen === 'profile' && <ProfileScreen key="pr" nav={nav} userProfile={userProfile} onSave={handleSaveProfile} onUploadImage={handleUploadImage} loading={apiLoading} />}
-        {currentScreen === 'notifications' && <NotificationsScreen key="nt" nav={nav} settings={settings} onToggle={handleToggleNotification} />}
+        {currentScreen === 'notifications' && <NotificationsScreen key="nt" nav={nav} settings={settings} onToggle={handleToggleNotification} onSetSpeedLimit={(v) => updateSettings({ speedLimit: v })} />}
         {currentScreen === 'history' && <HistoryScreen key="hs" nav={nav} trips={trips} stats={stats} />}
-        {currentScreen === 'help' && <HelpScreen key="hp" nav={nav} />}
-        {currentScreen === 'about' && <AboutScreen key="ab" nav={nav} />}
+        {currentScreen === 'help' && <HelpScreen key="hp" nav={nav} lang={lang} />}
+        {currentScreen === 'about' && <AboutScreen key="ab" nav={nav} lang={lang} />}
+        {currentScreen === 'privacy-policy' && <LegalScreen key="pp" nav={nav} type="privacy" />}
+        {currentScreen === 'terms-of-service' && <LegalScreen key="tos" nav={nav} type="terms" />}
         {currentScreen === 'change-password' && <ChangePasswordScreen key="cp2" nav={nav} />}
         {currentScreen === 'language' && <LanguageScreen key="ln" nav={nav} settings={settings} onSave={updateSettings} />}
-        {currentScreen === 'monitoring' && <MonitoringScreen key="mon" nav={nav} activeTrip={activeTrip} onEndTrip={handleEndTrip} onTriggerSOS={handleTriggerSOS} />}
-      </AnimatePresence>
+        {currentScreen === 'monitoring' && <MonitoringScreen key="mon" nav={nav} activeTrip={activeTrip} onEndTrip={handleEndTrip} onCancelTrip={handleCancelTrip} onTriggerSOS={handleTriggerSOS} geoSpeed={geo.speed} geoDistance={geo.distance} geoTopSpeed={geo.topSpeed} speedLimit={settings?.speedLimit ?? 80} notifSettings={settings?.notifications} sendNotification={sendNotification} simulate={geo.simulate} onToggleSimulate={() => geo.setSimulate(!geo.simulate)} onSimulateCrash={() => handleCrashDetected(3.8)} />}
+      </>
     </div>
   )
 }
@@ -322,10 +455,6 @@ export default function SaforaApp() {
 // ─── helpers ───
 type Nav = (s: string) => void
 const pageAnim = {
-  initial: { opacity: 0 },
-  animate: { opacity: 1 },
-  exit: { opacity: 0 },
-  transition: { duration: 0.25 },
   style: { touchAction: 'pan-y' } as React.CSSProperties,
 }
 
@@ -354,11 +483,11 @@ function SplashScreen({ onDone }: { onDone: () => void }) {
 
   useEffect(() => {
     const timers = [
-      setTimeout(() => setPhase(1), 800),
-      setTimeout(() => setPhase(2), 2000),
-      setTimeout(() => setPhase(3), 3500),
-      setTimeout(() => setPhase(4), 5200),
-      setTimeout(() => onDone(), 6200),
+      setTimeout(() => setPhase(1), 400),
+      setTimeout(() => setPhase(2), 1000),
+      setTimeout(() => setPhase(3), 1800),
+      setTimeout(() => setPhase(4), 2800),
+      setTimeout(() => onDone(), 3500),
     ]
     return () => timers.forEach(clearTimeout)
   }, [onDone])
@@ -388,9 +517,6 @@ function SplashScreen({ onDone }: { onDone: () => void }) {
         </motion.div>
         <motion.p className="text-white/60 text-sm mt-3 tracking-wide" initial={{ y: 20, opacity: 0 }} animate={{ y: phase >= 3 ? 0 : 20, opacity: phase >= 3 ? 1 : 0 }} transition={{ duration: 0.8, ease: 'easeOut', delay: 0.3 }}>
           Your safety on the road
-        </motion.p>
-        <motion.p className="text-white/50 text-lg mt-5 tracking-widest font-medium" initial={{ opacity: 0 }} animate={{ opacity: phase >= 3 ? 1 : 0 }} transition={{ duration: 0.8, delay: 0.6 }}>
-          Made by Aiman
         </motion.p>
       </div>
       <div className="absolute bottom-14 left-1/2 -translate-x-1/2 w-40">
@@ -555,6 +681,18 @@ function SignUpScreen({ nav, showPassword, setShowPassword, onSubmit, error, loa
    LOCATION PERMISSION
 ============================================================ */
 function LocationPermScreen({ nav }: { nav: Nav }) {
+  const requestLocation = () => {
+    if (typeof navigator !== 'undefined' && navigator.geolocation) {
+      // Triggers the native location prompt; proceed regardless of outcome.
+      navigator.geolocation.getCurrentPosition(
+        () => nav('camera-permission'),
+        () => nav('camera-permission'),
+        { enableHighAccuracy: true, timeout: 10000 },
+      )
+    } else {
+      nav('camera-permission')
+    }
+  }
   return (
     <motion.div {...pageAnim} className="flex-1 bg-safora-screen flex flex-col items-center justify-center px-8">
       <motion.div initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ type: 'spring', delay: 0.2 }} className="w-28 h-28 rounded-3xl bg-gradient-to-br from-safora-500 to-safora-700 flex items-center justify-center mb-8 shadow-xl shadow-safora-300/50">
@@ -563,7 +701,7 @@ function LocationPermScreen({ nav }: { nav: Nav }) {
       <h2 className="text-2xl font-bold text-safora-800 mb-3 text-center" style={{ fontFamily: 'Poppins, sans-serif' }}>Allow Location Access</h2>
       <p className="text-safora-500 text-center text-sm mb-10 leading-relaxed">For safe driving and emergency<br />response tracking</p>
       <div className="w-full space-y-3">
-        <button className="btn-primary" onClick={() => nav('camera-permission')}>Allow</button>
+        <button className="btn-primary" onClick={requestLocation}>Allow</button>
         <button className="btn-danger" onClick={() => nav('camera-permission')}>Deny</button>
       </div>
     </motion.div>
@@ -574,6 +712,18 @@ function LocationPermScreen({ nav }: { nav: Nav }) {
    CAMERA PERMISSION
 ============================================================ */
 function CameraPermScreen({ nav }: { nav: Nav }) {
+  const requestCamera = async () => {
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      try {
+        // Triggers the native camera prompt, then release the stream immediately.
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true })
+        stream.getTracks().forEach((t) => t.stop())
+      } catch {
+        /* permission denied or unavailable — proceed anyway */
+      }
+    }
+    nav('dashboard')
+  }
   return (
     <motion.div {...pageAnim} className="flex-1 bg-safora-screen flex flex-col items-center justify-center px-8">
       <motion.div initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ type: 'spring', delay: 0.2 }} className="w-28 h-28 rounded-3xl bg-gradient-to-br from-safora-500 to-safora-700 flex items-center justify-center mb-8 shadow-xl shadow-safora-300/50">
@@ -582,7 +732,7 @@ function CameraPermScreen({ nav }: { nav: Nav }) {
       <h2 className="text-2xl font-bold text-safora-800 mb-3 text-center" style={{ fontFamily: 'Poppins, sans-serif' }}>Allow Camera Access</h2>
       <p className="text-safora-500 text-center text-sm mb-10 leading-relaxed">For Live Mood and movement<br />Detection And alerts</p>
       <div className="w-full space-y-3">
-        <button className="btn-primary" onClick={() => nav('dashboard')}>Allow</button>
+        <button className="btn-primary" onClick={requestCamera}>Allow</button>
         <button className="btn-danger" onClick={() => nav('dashboard')}>Deny</button>
       </div>
     </motion.div>
@@ -592,7 +742,26 @@ function CameraPermScreen({ nav }: { nav: Nav }) {
 /* ============================================================
    EMERGENCY SETUP — wired to settings API
 ============================================================ */
-function EmergencySetupScreen({ nav, toggles, setToggles, onToggle }: { nav: Nav; toggles: { alert: boolean; call: boolean }; setToggles: (v: { alert: boolean; call: boolean }) => void; onToggle: (type: 'emergencyAlert' | 'emergencyCall') => void }) {
+function EmergencySetupScreen({ nav, toggles, setToggles, onToggle, onSaveContact }: { nav: Nav; toggles: { alert: boolean; call: boolean }; setToggles: (v: { alert: boolean; call: boolean }) => void; onToggle: (type: 'emergencyAlert' | 'emergencyCall') => void; onSaveContact: (data: Partial<IEmergencyContact>) => Promise<void> }) {
+  const [phone, setPhone] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [phoneError, setPhoneError] = useState('')
+
+  const handleSave = async () => {
+    const digits = phone.replace(/\D/g, '')
+    if (digits.length < 7) {
+      setPhoneError('Enter a valid phone number')
+      return
+    }
+    setPhoneError('')
+    setSaving(true)
+    try {
+      // Store in full international format (input is a Pakistan +92 number).
+      await onSaveContact({ name: 'Emergency Contact', phone: `+92${digits.replace(/^0+/, '')}`, priority: 2, alertSms: true })
+    } finally {
+      setSaving(false)
+    }
+  }
   return (
     <motion.div {...pageAnim} className="flex-1 bg-safora-screen flex flex-col relative">
       <div className="flex-1 flex flex-col px-6 pt-4 pb-24 overflow-y-auto">
@@ -610,10 +779,11 @@ function EmergencySetupScreen({ nav, toggles, setToggles, onToggle }: { nav: Nav
           <div className="flex items-center gap-1 px-3 py-3 bg-white rounded-xl border border-safora-200 text-sm text-safora-600">+92</div>
           <div className="relative flex-1">
             <Phone className="absolute left-3 top-1/2 -translate-y-1/2 text-safora-400" size={16} />
-            <input type="tel" placeholder="Enter phone number" className="safora-input !pl-10" />
+            <input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Enter phone number" className="safora-input !pl-10" />
           </div>
         </div>
-        <button className="btn-primary mb-3" onClick={() => nav('contact-list')}>Save Contact</button>
+        {phoneError && <p className="text-red-500 text-xs mb-2">{phoneError}</p>}
+        <button className="btn-primary mb-3 disabled:opacity-60" disabled={saving} onClick={handleSave}>{saving ? 'Saving…' : 'Save Contact'}</button>
         <div className="space-y-3 mt-4">
           <div className="flex items-center justify-between p-4 bg-white rounded-xl border border-safora-100 shadow-sm">
             <div className="flex items-center gap-3">
@@ -694,165 +864,264 @@ function ContactListScreen({ nav, contacts, onDelete, onEdit, loading }: { nav: 
 /* ============================================================
    DASHBOARD — wired to trip API
 ============================================================ */
-function DashboardScreen({ nav, speed, activeTrip, onStartTrip, onEndTrip, userProfile }: { nav: Nav; speed: number; activeTrip: any; onStartTrip: () => void; onEndTrip: () => void; userProfile: any }) {
+function DashboardScreen({ nav, speed, distance, activeTrip, onStartTrip, onEndTrip, userProfile }: { nav: Nav; speed: number; distance: number; activeTrip: any; onStartTrip: () => void; onEndTrip: () => void; userProfile: any }) {
   const maxSpeed = 180
-  const percentage = speed / maxSpeed
-  const circumference = 2 * Math.PI * 80
-  const dashOffset = circumference * (1 - percentage * 0.75)
+  const percentage = Math.min(Math.max(speed / maxSpeed, 0), 1)
+  const circumference = 2 * Math.PI * 88
+  const arcSpan = 0.78 // 280° arc
+  const dashOffset = circumference * (1 - percentage * arcSpan)
 
   const getSpeedColor = () => {
     if (speed < 40) return '#2EC4B6'
     if (speed < 80) return '#F4A261'
     return '#E63946'
   }
+  const speedColor = getSpeedColor()
+
+  // Personalised greeting
+  const hour = new Date().getHours()
+  const timeGreeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening'
+  const firstName = (userProfile?.name || 'Driver').split(' ')[0]
+  const initials = (userProfile?.name || 'U').split(' ').map((s: string) => s[0]).join('').slice(0, 2).toUpperCase()
+
+  // Quick action tiles — colour goes on a small icon halo, not the whole tile bg.
+  const actions: { key: string; label: string; icon: any; tint: string; ring: string; nav: string }[] = [
+    { key: 'alert', label: 'Alert',  icon: AlertTriangle, tint: '#F59E0B', ring: 'rgba(245,158,11,0.18)',  nav: 'alert' },
+    { key: 'sos',   label: 'SOS',    icon: Shield,        tint: '#EF4444', ring: 'rgba(239,68,68,0.18)',   nav: 'emergency-call' },
+    { key: 'share', label: 'Share',  icon: Share2,        tint: '#3B82F6', ring: 'rgba(59,130,246,0.18)',  nav: 'live-location' },
+    { key: 'trip',  label: 'Trip',   icon: Route,         tint: '#22C55E', ring: 'rgba(34,197,94,0.18)',   nav: 'trip-summary' },
+    { key: 'speed', label: 'Speed',  icon: Zap,           tint: '#FB923C', ring: 'rgba(251,146,60,0.18)',  nav: 'speed-alert' },
+    { key: 'rest',  label: 'Rest',   icon: Coffee,        tint: '#14B8A6', ring: 'rgba(20,184,166,0.18)',  nav: 'rest-stop' },
+    { key: 'music', label: 'Music',  icon: Music,         tint: '#A855F7', ring: 'rgba(168,85,247,0.18)',  nav: 'music-player' },
+    { key: 'call',  label: 'Call',   icon: Phone,         tint: '#EC4899', ring: 'rgba(236,72,153,0.18)',  nav: 'emergency-call' },
+  ]
+
+  // Derive status from real trip state instead of hardcoded labels
+  const score: number | null = activeTrip?.safetyScore ?? null
+  const focusLabel = !activeTrip ? 'Ready' : score! >= 80 ? 'Focus High' : score! >= 60 ? 'Focus OK' : 'Focus Low'
+  const focusDot = !activeTrip ? 'bg-white/50' : score! >= 80 ? 'bg-emerald-400' : score! >= 60 ? 'bg-amber-400' : 'bg-red-400'
+  const moodLabel = activeTrip?.mood ? `Mood ${activeTrip.mood}` : 'Mood —'
+  const aiQuote = !activeTrip
+    ? 'Ready when you are — start a safe drive.'
+    : speed > 100
+      ? 'Ease off a little and keep it steady.'
+      : activeTrip.mood && /tired|drows/i.test(activeTrip.mood)
+        ? 'Feeling tired? A short rest stop helps.'
+        : "You're doing great — stay focused."
 
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
       className="flex-1 flex flex-col overflow-hidden relative"
-      style={{ background: 'linear-gradient(180deg, #1A6D7C 0%, #2A8597 40%, #3A9DB4 80%, #4AAFC6 100%)' }}>
-      <div className="flex-1 flex flex-col px-6 pt-2 pb-24 overflow-y-auto">
-        <div className="flex items-center justify-between mb-3">
-          <h1 className="text-2xl font-bold text-white" style={{ fontFamily: 'Poppins, sans-serif' }}>Dashboard</h1>
-          {activeTrip && (
-            <button onClick={() => nav('monitoring')} className="px-4 py-1.5 rounded-full text-xs font-bold bg-green-500/80 text-white animate-pulse">
-              Live
+      style={{ background: 'radial-gradient(120% 80% at 50% 0%, #1E40AF 0%, #14276E 45%, #0A1633 100%)' }}>
+
+      {/* Ambient aurora glow orbs — atmospheric depth */}
+      <div className="pointer-events-none absolute -top-24 -left-16 w-72 h-72 rounded-full blur-3xl opacity-40"
+        style={{ background: 'radial-gradient(circle, #3B82F6 0%, transparent 70%)' }} />
+      <div className="pointer-events-none absolute top-32 -right-20 w-80 h-80 rounded-full blur-3xl opacity-30"
+        style={{ background: 'radial-gradient(circle, #06B6D4 0%, transparent 70%)' }} />
+      <div className="pointer-events-none absolute bottom-0 left-1/4 w-72 h-72 rounded-full blur-3xl opacity-25"
+        style={{ background: 'radial-gradient(circle, #6366F1 0%, transparent 70%)' }} />
+
+      {/* Subtle decorative grid */}
+      <div className="pointer-events-none absolute inset-0 opacity-[0.06]"
+        style={{ backgroundImage: 'radial-gradient(circle at 1px 1px, #ffffff 1px, transparent 0)', backgroundSize: '22px 22px' }} />
+
+      {/* Top glare highlight */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-40"
+        style={{ background: 'linear-gradient(180deg, rgba(255,255,255,0.07) 0%, transparent 100%)' }} />
+
+      <div className="flex-1 flex flex-col px-5 pt-3 pb-24 overflow-y-auto relative">
+
+        {/* Header — greeting + avatar + Live pill */}
+        <div className="flex items-center justify-between mb-4">
+          <button onClick={() => nav('profile')} className="flex items-center gap-3 active:scale-[0.97] transition-transform">
+            {userProfile?.profileImage ? (
+              <img src={userProfile.profileImage} alt="" className="w-10 h-10 rounded-full object-cover ring-2 ring-white/15" />
+            ) : (
+              <div className="w-10 h-10 rounded-full bg-gradient-to-br from-accent to-safora-600 flex items-center justify-center ring-2 ring-white/15">
+                <span className="text-white text-sm font-bold">{initials}</span>
+              </div>
+            )}
+            <div className="text-left">
+              <p className="text-white/55 text-[11px] tracking-wide">{timeGreeting},</p>
+              <p className="text-white text-base font-semibold leading-tight" style={{ fontFamily: 'Poppins, sans-serif' }}>{firstName}</p>
+            </div>
+          </button>
+
+          {activeTrip ? (
+            <button onClick={() => nav('monitoring')} className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-400/30">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="text-emerald-300 text-[11px] font-bold tracking-wide">LIVE</span>
+            </button>
+          ) : (
+            <button onClick={() => nav('settings')} className="w-10 h-10 rounded-full bg-white/8 border border-white/10 flex items-center justify-center active:scale-95 transition">
+              <Bell size={16} className="text-white/70" />
             </button>
           )}
         </div>
 
-        {/* Speedometer */}
-        <div className="flex justify-center mb-5">
-          <div className="relative w-48 h-48">
-            <svg viewBox="0 0 200 200" className="w-full h-full -rotate-[135deg]">
-              <circle cx="100" cy="100" r="80" fill="none" stroke="rgba(255,255,255,0.1)" strokeWidth="12" strokeDasharray={circumference} strokeDashoffset={circumference * 0.25} strokeLinecap="round" />
-              <circle cx="100" cy="100" r="80" fill="none" stroke={getSpeedColor()} strokeWidth="12" strokeDasharray={circumference} strokeDashoffset={dashOffset} strokeLinecap="round" className="speedometer-ring" style={{ filter: `drop-shadow(0 0 8px ${getSpeedColor()}40)` }} />
+        {/* Hero Speedometer */}
+        <div className="flex flex-col items-center mb-4" style={{ animation: 'slideUp 0.5s ease-out both', animationDelay: '0.08s' }}>
+          <div className="relative w-[208px] h-[208px]">
+            <svg viewBox="0 0 200 200" className="w-full h-full -rotate-[140deg]">
+              <defs>
+                <linearGradient id="speedArc" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor={speedColor} stopOpacity="1" />
+                  <stop offset="100%" stopColor={speedColor} stopOpacity="0.55" />
+                </linearGradient>
+              </defs>
+              {/* Track */}
+              <circle cx="100" cy="100" r="88" fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="14"
+                strokeDasharray={circumference} strokeDashoffset={circumference * (1 - arcSpan)} strokeLinecap="round" />
+              {/* Inner hairline ring */}
+              <circle cx="100" cy="100" r="72" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="1" />
+              {/* Progress */}
+              <circle cx="100" cy="100" r="88" fill="none" stroke="url(#speedArc)" strokeWidth="14"
+                strokeDasharray={circumference} strokeDashoffset={dashOffset} strokeLinecap="round"
+                style={{ filter: `drop-shadow(0 0 16px ${speedColor}55)`, transition: 'stroke-dashoffset 0.6s ease, stroke 0.4s ease' }} />
             </svg>
+            {/* Soft glow behind the digits */}
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <div className="w-28 h-28 rounded-full blur-2xl opacity-60" style={{ background: `radial-gradient(circle, ${speedColor}40 0%, transparent 70%)`, transition: 'background 0.4s ease' }} />
+            </div>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className="text-5xl font-bold text-white" style={{ fontFamily: 'Poppins, sans-serif' }}>{speed}</span>
-              <span className="text-white/60 text-sm font-medium">km/h</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Status chips */}
-        <div className="flex justify-center gap-2 mb-5">
-          <div className="px-3 py-1.5 rounded-full bg-white/10 backdrop-blur-sm text-white text-xs font-medium flex items-center gap-1.5">
-            <div className="w-2 h-2 rounded-full bg-green-400" /> Focus: High
-          </div>
-          <div className="px-3 py-1.5 rounded-full bg-white/10 backdrop-blur-sm text-white text-xs font-medium flex items-center gap-1.5">
-            <div className="w-2 h-2 rounded-full bg-amber-400" /> Mood: OK
-          </div>
-          {activeTrip && (
-            <div className="px-3 py-1.5 rounded-full bg-green-500/20 text-green-300 text-xs font-medium flex items-center gap-1.5">
-              <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse" /> Recording
-            </div>
-          )}
-        </div>
-
-        {/* AI Assistant */}
-        <button onClick={() => nav('ai-chat')} className="w-full bg-white/10 backdrop-blur-xl rounded-2xl p-4 mb-4 border border-white/10 text-left hover:bg-white/15 active:scale-[0.98] transition-all">
-          <div className="flex items-center gap-3 mb-2">
-            <div className="w-9 h-9 rounded-full bg-accent/20 flex items-center justify-center">
-              <MessageSquare size={18} className="text-accent" />
-            </div>
-            <div className="flex-1">
-              <p className="text-white text-sm font-semibold">AI Assistant</p>
-              <p className="text-white/50 text-xs">Alex</p>
-            </div>
-            <ChevronRight size={16} className="text-white/30" />
-          </div>
-          <p className="text-white/70 text-xs italic">&quot;You&apos;re doing great! Stay focused on the road.&quot;</p>
-        </button>
-
-        {/* Quick Actions Row 1 */}
-        <div className="grid grid-cols-4 gap-2 mb-2">
-          <button onClick={() => nav('alert')} className="bg-amber-500/20 rounded-2xl p-3 flex flex-col items-center gap-2 hover:scale-105 active:scale-95 transition-transform border border-white/5">
-            <AlertTriangle size={20} className="text-amber-400" />
-            <span className="text-white/80 text-[10px] font-medium">Alert</span>
-          </button>
-          <button onClick={() => nav('emergency-call')} className="bg-red-500/20 rounded-2xl p-3 flex flex-col items-center gap-2 hover:scale-105 active:scale-95 transition-transform border border-white/5">
-            <Shield size={20} className="text-red-400" />
-            <span className="text-white/80 text-[10px] font-medium">SOS</span>
-          </button>
-          <button onClick={() => nav('live-location')} className="bg-blue-500/20 rounded-2xl p-3 flex flex-col items-center gap-2 hover:scale-105 active:scale-95 transition-transform border border-white/5">
-            <Share2 size={20} className="text-blue-400" />
-            <span className="text-white/80 text-[10px] font-medium">Share</span>
-          </button>
-          <button onClick={() => nav('trip-summary')} className="bg-green-500/20 rounded-2xl p-3 flex flex-col items-center gap-2 hover:scale-105 active:scale-95 transition-transform border border-white/5">
-            <Route size={20} className="text-green-400" />
-            <span className="text-white/80 text-[10px] font-medium">Trip</span>
-          </button>
-        </div>
-        {/* Quick Actions Row 2 */}
-        <div className="grid grid-cols-4 gap-2">
-          <button onClick={() => nav('speed-alert')} className="bg-orange-500/20 rounded-2xl p-3 flex flex-col items-center gap-2 hover:scale-105 active:scale-95 transition-transform border border-white/5">
-            <Zap size={20} className="text-orange-400" />
-            <span className="text-white/80 text-[10px] font-medium">Speed</span>
-          </button>
-          <button onClick={() => nav('rest-stop')} className="bg-teal-500/20 rounded-2xl p-3 flex flex-col items-center gap-2 hover:scale-105 active:scale-95 transition-transform border border-white/5">
-            <Coffee size={20} className="text-teal-400" />
-            <span className="text-white/80 text-[10px] font-medium">Rest</span>
-          </button>
-          <button onClick={() => nav('music-player')} className="bg-purple-500/20 rounded-2xl p-3 flex flex-col items-center gap-2 hover:scale-105 active:scale-95 transition-transform border border-white/5">
-            <Music size={20} className="text-purple-400" />
-            <span className="text-white/80 text-[10px] font-medium">Music</span>
-          </button>
-          <button onClick={() => nav('emergency-call')} className="bg-pink-500/20 rounded-2xl p-3 flex flex-col items-center gap-2 hover:scale-105 active:scale-95 transition-transform border border-white/5">
-            <Phone size={20} className="text-pink-400" />
-            <span className="text-white/80 text-[10px] font-medium">Call</span>
-          </button>
-        </div>
-
-        {/* Start Monitoring Button */}
-        <motion.button
-          onClick={activeTrip ? () => nav('monitoring') : async () => { await onStartTrip(); nav('monitoring') }}
-          initial={{ y: 20, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ delay: 0.3, type: 'spring' }}
-          className="mt-5 w-full relative overflow-hidden rounded-2xl shadow-lg active:scale-[0.97] transition-transform"
-        >
-          <div className={`w-full py-5 px-6 flex items-center justify-between ${
-            activeTrip
-              ? 'bg-gradient-to-r from-green-500 to-emerald-600'
-              : 'bg-gradient-to-r from-accent-dark to-accent'
-          }`}>
-            <div className="flex items-center gap-4">
-              <div className={`w-14 h-14 rounded-2xl flex items-center justify-center ${
-                activeTrip ? 'bg-white/20' : 'bg-white/20'
-              }`}>
-                {activeTrip ? (
-                  <Camera size={28} className="text-white" />
-                ) : (
-                  <Shield size={28} className="text-white" />
-                )}
-              </div>
-              <div className="text-left">
-                <p className="text-white text-lg font-bold" style={{ fontFamily: 'Poppins, sans-serif' }}>
-                  {activeTrip ? 'Open Monitoring' : 'Start Monitoring'}
-                </p>
-                <p className="text-white/70 text-xs">
-                  {activeTrip ? 'Trip active · Camera recording' : 'AI camera · Drowsiness detection'}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center">
-              {activeTrip ? (
-                <div className="w-3 h-3 rounded-full bg-white animate-pulse" />
-              ) : (
-                <ChevronRight size={24} className="text-white/60" />
+              <span className="text-[68px] leading-none font-bold text-white tracking-tight" style={{ fontFamily: 'Poppins, sans-serif', letterSpacing: '-0.04em', textShadow: `0 0 24px ${speedColor}40` }}>
+                {Math.round(speed)}
+              </span>
+              <span className="text-white/45 text-[10px] font-medium uppercase tracking-[0.18em] mt-1">km/h</span>
+              {activeTrip && (
+                <div className="mt-3 px-2.5 py-1 rounded-full bg-white/8 border border-white/10">
+                  <span className="text-white/70 text-[10px] font-medium tracking-wide">Trip · {distance.toFixed(1)} km</span>
+                </div>
               )}
             </div>
           </div>
-          {/* Shimmer effect */}
-          {!activeTrip && (
-            <motion.div
-              animate={{ x: ['-100%', '200%'] }}
-              transition={{ duration: 2, repeat: Infinity, repeatDelay: 3 }}
-              className="absolute inset-0 w-1/3 bg-gradient-to-r from-transparent via-white/15 to-transparent skew-x-12"
-            />
+        </div>
+
+        {/* Status row — wraps if needed instead of horizontal scroll */}
+        <div className="flex flex-wrap gap-2 mb-4" style={{ animation: 'slideUp 0.5s ease-out both', animationDelay: '0.14s' }}>
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/10 border border-white/15">
+            <span className={`w-1.5 h-1.5 rounded-full ${focusDot}`} />
+            <span className="text-white text-xs font-medium">{focusLabel}</span>
+          </div>
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/10 border border-white/15">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+            <span className="text-white text-xs font-medium">{moodLabel}</span>
+          </div>
+          {activeTrip ? (
+            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/30">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="text-emerald-200 text-xs font-semibold">Recording</span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/10 border border-white/15">
+              <span className="w-1.5 h-1.5 rounded-full bg-white/50" />
+              <span className="text-white/70 text-xs font-medium">Idle</span>
+            </div>
           )}
-        </motion.button>
+        </div>
+
+        {/* Hero CTA — Start / Open Monitoring (solid bg + min-height to guarantee paint) */}
+        {activeTrip ? (
+          <button
+            onClick={() => nav('monitoring')}
+            className="w-full mb-4 rounded-3xl bg-emerald-500 hover:bg-emerald-600 shadow-2xl shadow-emerald-500/30 active:scale-[0.985] transition-transform"
+            style={{ minHeight: '88px', display: 'block', animation: 'slideUp 0.5s ease-out both', animationDelay: '0.2s' }}
+          >
+            <div className="w-full px-5 py-4 flex items-center gap-4">
+              <div className="w-12 h-12 rounded-2xl bg-white/25 flex items-center justify-center shrink-0">
+                <Camera size={22} className="text-white" />
+              </div>
+              <div className="flex-1 text-left min-w-0">
+                <p className="text-white text-base font-bold leading-tight" style={{ fontFamily: 'Poppins, sans-serif' }}>
+                  Open Monitoring
+                </p>
+                <p className="text-white/85 text-xs mt-0.5">Trip active · AI watching</p>
+              </div>
+              <span className="w-3 h-3 rounded-full bg-white animate-pulse shrink-0" />
+            </div>
+          </button>
+        ) : (
+          <button
+            onClick={async () => { await onStartTrip(); nav('monitoring') }}
+            className="w-full mb-4 rounded-3xl bg-accent hover:bg-accent-dark shadow-2xl shadow-accent/30 active:scale-[0.985] transition-transform"
+            style={{ minHeight: '88px', display: 'block', animation: 'slideUp 0.5s ease-out both', animationDelay: '0.2s' }}
+          >
+            <div className="w-full px-5 py-4 flex items-center gap-4">
+              <div className="w-12 h-12 rounded-2xl bg-white/25 flex items-center justify-center shrink-0">
+                <Shield size={22} className="text-white" />
+              </div>
+              <div className="flex-1 text-left min-w-0">
+                <p className="text-white text-base font-bold leading-tight" style={{ fontFamily: 'Poppins, sans-serif' }}>
+                  Start Driving
+                </p>
+                <p className="text-white/85 text-xs mt-0.5">Begin a safe-drive session</p>
+              </div>
+              <ChevronRight size={22} className="text-white shrink-0" />
+            </div>
+          </button>
+        )}
+
+        {/* AI Assistant — wider, richer card */}
+        <button onClick={() => nav('ai-chat')}
+          className="w-full mb-5 rounded-2xl p-4 text-left active:scale-[0.985] transition-transform"
+          style={{
+            background: 'linear-gradient(135deg, rgba(255,255,255,0.06) 0%, rgba(255,255,255,0.025) 100%)',
+            border: '1px solid rgba(255,255,255,0.08)',
+            animation: 'slideUp 0.5s ease-out both',
+            animationDelay: '0.26s',
+          }}>
+          <div className="flex items-center gap-3">
+            <div className="relative">
+              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-accent to-accent-dark flex items-center justify-center shadow-lg shadow-accent/20">
+                <Bot size={20} className="text-white" />
+              </div>
+              <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-400 ring-2 ring-[#0A2230]" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2">
+                <p className="text-white text-sm font-semibold">Alex</p>
+                <span className="text-white/35 text-[10px]">AI Assistant</span>
+              </div>
+              <p className="text-white/65 text-xs mt-0.5 truncate">&ldquo;{aiQuote}&rdquo;</p>
+            </div>
+            <ChevronRight size={16} className="text-white/30" />
+          </div>
+        </button>
+
+        {/* Quick Actions — section header */}
+        <div className="flex items-center justify-between mb-3 px-1" style={{ animation: 'slideUp 0.5s ease-out both', animationDelay: '0.32s' }}>
+          <p className="text-white/45 text-[11px] font-semibold tracking-[0.18em] uppercase">Quick Actions</p>
+        </div>
+
+        {/* Quick Actions — 4×2 grid, dark glass with coloured halo icon */}
+        <div className="grid grid-cols-4 gap-2.5" style={{ animation: 'slideUp 0.5s ease-out both', animationDelay: '0.38s' }}>
+          {actions.map((a) => {
+            const Icon = a.icon
+            return (
+              <button
+                key={a.key}
+                onClick={() => nav(a.nav)}
+                className="rounded-2xl p-3 flex flex-col items-center gap-2 active:scale-95 hover:-translate-y-0.5 transition-all duration-200"
+                style={{
+                  background: 'linear-gradient(160deg, rgba(255,255,255,0.07) 0%, rgba(255,255,255,0.02) 100%)',
+                  border: '1px solid rgba(255,255,255,0.09)',
+                  boxShadow: '0 8px 20px -12px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.06)',
+                }}
+              >
+                <div
+                  className="w-10 h-10 rounded-xl flex items-center justify-center"
+                  style={{ background: `radial-gradient(circle at 30% 25%, ${a.tint}38 0%, ${a.tint}14 100%)`, boxShadow: `0 0 0 1px ${a.tint}30 inset, 0 4px 12px -4px ${a.tint}55` }}
+                >
+                  <Icon size={18} style={{ color: a.tint, filter: `drop-shadow(0 0 6px ${a.tint}70)` }} />
+                </div>
+                <span className="text-white/85 text-[11px] font-medium">{a.label}</span>
+              </button>
+            )
+          })}
+        </div>
       </div>
+
       <BottomNav active="dashboard" onNavigate={(s) => nav(s as Screen)} />
     </motion.div>
   )
@@ -1003,54 +1272,125 @@ function NoResponseScreen({ nav, countdown, onCancel, onTriggerSOS }: { nav: Nav
 /* ============================================================
    SETTINGS — wired to real profile + logout
 ============================================================ */
-function SettingsScreen({ nav, userProfile, onLogout }: { nav: Nav; userProfile: any; onLogout: () => void }) {
-  const menuItems = [
-    { icon: User, label: 'Profile Setting', target: 'profile' as Screen },
-    { icon: Phone, label: 'Emergency Contact', target: 'contact-list' as Screen },
-    { icon: Bell, label: 'Notification', target: 'notifications' as Screen },
-    { icon: Lock, label: 'Change Password', target: 'change-password' as Screen },
-    { icon: MapPin, label: 'Location', target: 'location-permission' as Screen },
-    { icon: Clock, label: 'History', target: 'history' as Screen },
-    { icon: Globe, label: 'Language', target: 'language' as Screen },
-    { icon: HelpCircle, label: 'Help & Support', target: 'help' as Screen },
-    { icon: Info, label: 'About App', target: 'about' as Screen },
+function SettingsScreen({ nav, userProfile, onLogout, onDeleteAccount }: { nav: Nav; userProfile: any; onLogout: () => void; onDeleteAccount: () => void }) {
+  const groups: { title: string; items: { icon: any; label: string; target: Screen; tint: string; desc: string }[] }[] = [
+    {
+      title: 'Account',
+      items: [
+        { icon: User, label: 'Profile Setting', target: 'profile' as Screen, tint: '#1A8FA6', desc: 'Name, photo & vehicle' },
+        { icon: Phone, label: 'Emergency Contact', target: 'contact-list' as Screen, tint: '#EF4444', desc: 'Who we alert on SOS' },
+        { icon: Lock, label: 'Change Password', target: 'change-password' as Screen, tint: '#F59E0B', desc: 'Update your password' },
+      ],
+    },
+    {
+      title: 'Safety & Activity',
+      items: [
+        { icon: Bell, label: 'Notification', target: 'notifications' as Screen, tint: '#A855F7', desc: 'Alerts & reminders' },
+        { icon: MapPin, label: 'Location', target: 'location-permission' as Screen, tint: '#14B8A6', desc: 'Sharing & permissions' },
+        { icon: Clock, label: 'History', target: 'history' as Screen, tint: '#6366F1', desc: 'Past trips & stats' },
+      ],
+    },
+    {
+      title: 'Preferences & Support',
+      items: [
+        { icon: Globe, label: 'Language', target: 'language' as Screen, tint: '#06B6D4', desc: 'App language' },
+        { icon: HelpCircle, label: 'Help & Support', target: 'help' as Screen, tint: '#22C55E', desc: 'FAQs & contact' },
+        { icon: Info, label: 'About App', target: 'about' as Screen, tint: '#64748B', desc: 'Version & legal' },
+      ],
+    },
   ]
+
+  let idx = 0
+  const displayName = userProfile?.name || 'User'
+  const initials = displayName.split(' ').map((s: string) => s[0]).join('').slice(0, 2).toUpperCase() || 'U'
 
   return (
     <motion.div {...pageAnim} className="flex-1 bg-safora-screen flex flex-col relative">
-      <div className="flex-1 flex flex-col px-6 pt-4 pb-24 overflow-y-auto">
-        <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 rounded-full bg-safora-400 animate-pulse" />
-            <span className="text-safora-400 text-xs font-medium">Live Alert</span>
+      <div className="flex-1 flex flex-col px-5 pt-4 pb-24 overflow-y-auto">
+        {/* Top bar */}
+        <div className="flex items-center justify-between mb-4">
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200/60">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="text-emerald-600 text-[11px] font-semibold tracking-wide">Live Alert</span>
           </div>
-          <button onClick={() => { if (confirm('Are you sure you want to logout?')) onLogout() }} className="px-4 py-1.5 bg-emergency/10 text-emergency text-xs font-semibold rounded-full border border-emergency/20 hover:bg-emergency/20 active:bg-emergency/30 transition-colors">
-            Logout
+          <button onClick={() => { if (confirm('Are you sure you want to logout?')) onLogout() }} className="flex items-center gap-1.5 px-4 py-1.5 bg-emergency/10 text-emergency text-xs font-semibold rounded-full border border-emergency/20 hover:bg-emergency/20 active:bg-emergency/30 transition-colors">
+            <LogOut size={13} /> Logout
           </button>
         </div>
-        <div className="flex flex-col items-center mb-8">
-          <div className="w-24 h-24 rounded-full bg-gradient-to-br from-safora-200 to-safora-300 flex items-center justify-center mb-3 shadow-lg border-4 border-white overflow-hidden">
-            {userProfile?.profileImage ? (
-              <img src={userProfile.profileImage} alt="Profile" className="w-full h-full object-cover" />
-            ) : (
-              <LogoIcon size={64} variant="dark" />
-            )}
-          </div>
-          <h3 className="text-lg font-bold text-safora-800" style={{ fontFamily: 'Poppins, sans-serif' }}>{userProfile?.name || 'User'}</h3>
-          <p className="text-safora-400 text-xs">{userProfile?.email || ''}</p>
-        </div>
-        <div className="space-y-2.5">
-          {menuItems.map((item, i) => (
-            <motion.button key={item.label} initial={{ x: 30, opacity: 0 }} animate={{ x: 0, opacity: 1 }} transition={{ delay: i * 0.08 }}
-              onClick={() => nav(item.target)}
-              className="w-full flex items-center gap-4 p-4 bg-white rounded-xl border border-safora-100 shadow-sm hover:shadow-md hover:border-safora-200 active:scale-[0.98] transition-all">
-              <div className="w-10 h-10 rounded-xl bg-safora-50 flex items-center justify-center">
-                <item.icon size={18} className="text-safora-600" />
+
+        {/* Profile hero card — whole card taps through to profile */}
+        <button
+          onClick={() => nav('profile')}
+          className="relative overflow-hidden rounded-3xl mb-6 p-5 w-full text-left active:scale-[0.99] transition-transform"
+          style={{ background: 'linear-gradient(135deg, #0A3D4C 0%, #0F6E82 55%, #1A8FA6 100%)', boxShadow: '0 18px 40px -18px rgba(10,61,76,0.7)', animation: 'slideUp 0.4s ease-out both' }}>
+          {/* decorative glow */}
+          <div className="pointer-events-none absolute -top-10 -right-8 w-40 h-40 rounded-full blur-2xl opacity-40" style={{ background: 'radial-gradient(circle, #5DD9CE 0%, transparent 70%)' }} />
+          <div className="relative flex items-center gap-4">
+            <div className="relative shrink-0">
+              <div className="w-[72px] h-[72px] rounded-full bg-white/10 flex items-center justify-center overflow-hidden ring-2 ring-white/30 shadow-lg">
+                <span className="text-white text-2xl font-bold" style={{ fontFamily: 'Poppins, sans-serif' }}>
+                  {initials}
+                </span>
+                {userProfile?.profileImage && (
+                  <img src={userProfile.profileImage} alt="" className="absolute inset-0 w-full h-full object-cover" onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none' }} />
+                )}
               </div>
-              <span className="flex-1 text-left text-sm font-medium text-safora-800">{item.label}</span>
-              <ChevronRight size={18} className="text-safora-300" />
-            </motion.button>
-          ))}
+              <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-emerald-400 ring-[3px] ring-[#0F6E82] flex items-center justify-center">
+                <Shield size={10} className="text-white" />
+              </span>
+            </div>
+            <div className="flex-1 min-w-0">
+              <h3 className="text-white text-xl font-bold leading-tight truncate" style={{ fontFamily: 'Poppins, sans-serif' }}>{displayName}</h3>
+              <p className="text-white/70 text-xs truncate mt-1">{userProfile?.email || ''}</p>
+            </div>
+            <div className="flex items-center gap-1 text-white/55 shrink-0">
+              <Edit3 size={13} />
+              <ChevronRight size={18} />
+            </div>
+          </div>
+        </button>
+
+        {/* Grouped menu */}
+        {groups.map((group) => (
+          <div key={group.title} className="mb-5">
+            <p className="text-safora-400 text-[11px] font-semibold tracking-[0.16em] uppercase mb-2.5 px-1">{group.title}</p>
+            <div className="bg-white rounded-2xl border border-safora-100 shadow-sm overflow-hidden divide-y divide-safora-50">
+              {group.items.map((item) => {
+                const delay = idx * 0.05; idx += 1
+                return (
+                  <motion.button key={item.label} initial={{ x: 24, opacity: 0 }} animate={{ x: 0, opacity: 1 }} transition={{ delay }}
+                    onClick={() => nav(item.target)}
+                    className="w-full flex items-center gap-3.5 p-3.5 hover:bg-safora-50/60 active:bg-safora-50 transition-colors">
+                    <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
+                      style={{ background: `radial-gradient(circle at 30% 25%, ${item.tint}24 0%, ${item.tint}0D 100%)`, boxShadow: `0 0 0 1px ${item.tint}22 inset` }}>
+                      <item.icon size={18} style={{ color: item.tint }} />
+                    </div>
+                    <div className="flex-1 text-left min-w-0">
+                      <span className="block text-sm font-semibold text-safora-800">{item.label}</span>
+                      <span className="block text-[11px] text-safora-400 truncate">{item.desc}</span>
+                    </div>
+                    <ChevronRight size={18} className="text-safora-300 shrink-0" />
+                  </motion.button>
+                )
+              })}
+            </div>
+          </div>
+        ))}
+
+        {/* Danger zone */}
+        <div className="mb-2">
+          <p className="text-red-400 text-[11px] font-semibold tracking-[0.16em] uppercase mb-2.5 px-1">Danger Zone</p>
+          <button onClick={onDeleteAccount}
+            className="w-full flex items-center gap-3.5 p-3.5 bg-white rounded-2xl border border-red-100 shadow-sm hover:bg-red-50/60 active:bg-red-50 transition-colors">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-red-50">
+              <Trash2 size={18} className="text-red-500" />
+            </div>
+            <div className="flex-1 text-left min-w-0">
+              <span className="block text-sm font-semibold text-red-600">Delete Account</span>
+              <span className="block text-[11px] text-red-400 truncate">Permanently erase your account and data</span>
+            </div>
+            <ChevronRight size={18} className="text-red-300 shrink-0" />
+          </button>
         </div>
       </div>
       <BottomNav active="settings" onNavigate={(s) => nav(s as Screen)} />
@@ -1129,6 +1469,26 @@ function ProfileScreen({ nav, userProfile, onSave, onUploadImage, loading }: { n
     }
   }, [userProfile])
 
+  const [uploading, setUploading] = useState(false)
+
+  const compressImage = (file: File, maxSize = 800): Promise<string> => {
+    return new Promise((resolve) => {
+      const canvas = document.createElement('canvas')
+      const ctx = canvas.getContext('2d')!
+      const img = new Image()
+      img.onload = () => {
+        let w = img.width, h = img.height
+        if (w > h) { if (w > maxSize) { h = h * maxSize / w; w = maxSize } }
+        else { if (h > maxSize) { w = w * maxSize / h; h = maxSize } }
+        canvas.width = w
+        canvas.height = h
+        ctx.drawImage(img, 0, 0, w, h)
+        resolve(canvas.toDataURL('image/jpeg', 0.7))
+      }
+      img.src = URL.createObjectURL(file)
+    })
+  }
+
   const handleImagePick = () => {
     const input = document.createElement('input')
     input.type = 'file'
@@ -1136,11 +1496,14 @@ function ProfileScreen({ nav, userProfile, onSave, onUploadImage, loading }: { n
     input.onchange = async (e) => {
       const file = (e.target as HTMLInputElement).files?.[0]
       if (!file) return
-      const reader = new FileReader()
-      reader.onloadend = async () => {
-        await onUploadImage(reader.result as string)
+      setUploading(true)
+      try {
+        const compressed = await compressImage(file)
+        await onUploadImage(compressed)
+      } catch (err) {
+        console.error('Upload failed:', err)
       }
-      reader.readAsDataURL(file)
+      setUploading(false)
     }
     input.click()
   }
@@ -1161,8 +1524,8 @@ function ProfileScreen({ nav, userProfile, onSave, onUploadImage, loading }: { n
                 <LogoIcon size={64} variant="dark" />
               )}
             </div>
-            <button onClick={handleImagePick} className="absolute bottom-0 right-0 w-8 h-8 rounded-full bg-safora-600 flex items-center justify-center shadow-md hover:bg-safora-700 transition-colors">
-              <Camera size={14} className="text-white" />
+            <button onClick={handleImagePick} disabled={uploading} className="absolute bottom-0 right-0 w-8 h-8 rounded-full bg-safora-600 flex items-center justify-center shadow-md hover:bg-safora-700 transition-colors">
+              {uploading ? <Loader2 size={14} className="text-white animate-spin" /> : <Camera size={14} className="text-white" />}
             </button>
           </div>
         </div>
@@ -1208,8 +1571,15 @@ function ProfileScreen({ nav, userProfile, onSave, onUploadImage, loading }: { n
 /* ============================================================
    NOTIFICATIONS — wired to real settings API
 ============================================================ */
-function NotificationsScreen({ nav, settings, onToggle }: { nav: Nav; settings: any; onToggle: (key: string) => void }) {
+function NotificationsScreen({ nav, settings, onToggle, onSetSpeedLimit }: { nav: Nav; settings: any; onToggle: (key: string) => void; onSetSpeedLimit: (v: number) => void }) {
   const notifs = settings?.notifications || { drowsiness: true, speed: true, emergency: true, tips: false, updates: true, sound: true }
+  const [speedLimit, setSpeedLimitState] = useState<number>(settings?.speedLimit ?? 80)
+  useEffect(() => { if (settings?.speedLimit) setSpeedLimitState(settings.speedLimit) }, [settings?.speedLimit])
+  const changeSpeed = (delta: number) => {
+    const next = Math.min(200, Math.max(20, speedLimit + delta))
+    setSpeedLimitState(next)
+    onSetSpeedLimit(next)
+  }
 
   const items = [
     { key: 'drowsiness', label: 'Drowsiness Alerts', desc: 'Get notified when fatigue is detected', icon: Eye },
@@ -1227,6 +1597,23 @@ function NotificationsScreen({ nav, settings, onToggle }: { nav: Nav; settings: 
           <ArrowLeft size={16} /> Settings
         </button>
         <h2 className="text-xl font-bold text-safora-800 mb-5" style={{ fontFamily: 'Poppins, sans-serif' }}>Notifications</h2>
+
+        {/* Speed limit control */}
+        <div className="flex items-center gap-3 p-4 bg-white rounded-xl border border-safora-100 shadow-sm mb-3">
+          <div className="w-10 h-10 rounded-xl bg-safora-50 flex items-center justify-center flex-shrink-0">
+            <Zap size={18} className="text-safora-600" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <p className="text-sm font-medium text-safora-800">Speed Limit</p>
+            <p className="text-xs text-safora-400 truncate">Alert threshold while driving</p>
+          </div>
+          <div className="flex items-center gap-2 flex-shrink-0">
+            <button onClick={() => changeSpeed(-5)} className="w-8 h-8 rounded-lg bg-safora-50 border border-safora-200 text-safora-700 font-bold active:scale-90 transition" aria-label="Decrease">−</button>
+            <span className="w-14 text-center text-sm font-semibold text-safora-800 tabular-nums">{speedLimit} <span className="text-[10px] text-safora-400">km/h</span></span>
+            <button onClick={() => changeSpeed(5)} className="w-8 h-8 rounded-lg bg-safora-50 border border-safora-200 text-safora-700 font-bold active:scale-90 transition" aria-label="Increase">+</button>
+          </div>
+        </div>
+
         <div className="space-y-3">
           {items.map((item, i) => (
             <motion.div key={item.key} initial={{ x: 30, opacity: 0 }} animate={{ x: 0, opacity: 1 }} transition={{ delay: i * 0.06 }}
@@ -1348,17 +1735,24 @@ function HistoryScreen({ nav, trips, stats }: { nav: Nav; trips: any[]; stats: a
 }
 
 /* ============================================================
-   MUSIC PLAYER (unchanged — frontend-only feature)
+   MUSIC PLAYER (real audio playback with HTML5 Audio API)
 ============================================================ */
 function MusicPlayerScreen({ nav }: { nav: Nav }) {
-  const [playing, setPlaying] = useState(true)
-  const [progress, setProgress] = useState(35)
+  const {
+    track, playing, currentTime, duration, progress, volume,
+    currentIndex, totalTracks,
+    togglePlay, skipNext, skipPrev, seekTo, setVolume, playTrack,
+  } = useAudioPlayer()
+  const [showPlaylist, setShowPlaylist] = useState(false)
+  const progressBarRef = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
-    if (!playing) return
-    const t = setInterval(() => setProgress(p => p >= 100 ? 0 : p + 0.5), 200)
-    return () => clearInterval(t)
-  }, [playing])
+  const handleProgressClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const bar = progressBarRef.current
+    if (!bar) return
+    const rect = bar.getBoundingClientRect()
+    const percent = ((e.clientX - rect.left) / rect.width) * 100
+    seekTo(Math.max(0, Math.min(100, percent)))
+  }
 
   return (
     <motion.div initial={{ opacity: 0, y: 40 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
@@ -1369,7 +1763,7 @@ function MusicPlayerScreen({ nav }: { nav: Nav }) {
           <ArrowLeft size={16} /> Dashboard
         </button>
         <div className="px-4 py-1.5 rounded-full bg-accent/20 border border-accent/30 mb-6">
-          <p className="text-accent text-xs font-medium">Stay Alert Mode Active</p>
+          <p className="text-accent text-xs font-medium">Track {currentIndex + 1} of {totalTracks}</p>
         </div>
         <motion.div animate={{ rotate: playing ? 360 : 0 }} transition={{ duration: 8, repeat: Infinity, ease: 'linear' }}
           className="w-48 h-48 rounded-full bg-gradient-to-br from-safora-300 to-safora-600 flex items-center justify-center mb-8 shadow-2xl border-4 border-white/10">
@@ -1377,24 +1771,64 @@ function MusicPlayerScreen({ nav }: { nav: Nav }) {
             <Music size={24} className="text-white/60" />
           </div>
         </motion.div>
-        <h3 className="text-white text-lg font-bold mb-1">Upbeat Energy Mix</h3>
-        <p className="text-white/50 text-sm mb-6">SAFORA AI Playlist</p>
+        <h3 className="text-white text-lg font-bold mb-1">{track.title}</h3>
+        <p className="text-white/50 text-sm mb-6">{track.artist}</p>
+        {/* Progress bar — clickable to seek */}
         <div className="w-full mb-2">
-          <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
+          <div ref={progressBarRef} onClick={handleProgressClick}
+            className="h-1.5 rounded-full bg-white/15 overflow-hidden cursor-pointer">
             <motion.div className="h-full rounded-full bg-accent" style={{ width: `${progress}%` }} />
           </div>
           <div className="flex justify-between mt-1">
-            <span className="text-white/40 text-[10px]">1:{String(Math.floor(progress / 100 * 60)).padStart(2, '0')}</span>
-            <span className="text-white/40 text-[10px]">3:45</span>
+            <span className="text-white/40 text-[10px]">{formatTime(currentTime)}</span>
+            <span className="text-white/40 text-[10px]">{formatTime(duration)}</span>
           </div>
         </div>
+        {/* Controls */}
         <div className="flex items-center gap-8 mt-4">
-          <button className="text-white/50 hover:text-white transition-colors"><SkipBack size={28} /></button>
-          <button onClick={() => setPlaying(!playing)} className="w-16 h-16 rounded-full bg-accent flex items-center justify-center shadow-lg shadow-accent/30 hover:scale-110 active:scale-95 transition-transform">
+          <button onClick={skipPrev} className="text-white/50 hover:text-white transition-colors"><SkipBack size={28} /></button>
+          <button onClick={togglePlay} className="w-16 h-16 rounded-full bg-accent flex items-center justify-center shadow-lg shadow-accent/30 hover:scale-110 active:scale-95 transition-transform">
             {playing ? <Pause size={28} className="text-white" /> : <Play size={28} className="text-white ml-1" />}
           </button>
-          <button className="text-white/50 hover:text-white transition-colors"><SkipForward size={28} /></button>
+          <button onClick={skipNext} className="text-white/50 hover:text-white transition-colors"><SkipForward size={28} /></button>
         </div>
+        {/* Volume */}
+        <div className="flex items-center gap-3 mt-6 w-full max-w-[200px]">
+          <Volume2 size={16} className="text-white/40" />
+          <input type="range" min={0} max={1} step={0.01} value={volume}
+            onChange={e => setVolume(parseFloat(e.target.value))}
+            className="flex-1 h-1 accent-accent bg-white/15 rounded-full appearance-none cursor-pointer
+              [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3
+              [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-accent" />
+        </div>
+        {/* Playlist toggle */}
+        <button onClick={() => setShowPlaylist(!showPlaylist)}
+          className="mt-4 text-white/40 text-xs hover:text-white/70 transition-colors flex items-center gap-1">
+          <ChevronDown size={14} className={showPlaylist ? 'rotate-180 transition-transform' : 'transition-transform'} />
+          {showPlaylist ? 'Hide' : 'Show'} Playlist
+        </button>
+        {showPlaylist && (
+          <div className="w-full mt-3 space-y-2">
+            {PLAYLIST.map((t, i) => (
+              <button key={t.id} onClick={() => playTrack(i)}
+                className={`w-full flex items-center gap-3 p-3 rounded-xl transition-colors ${
+                  i === currentIndex ? 'bg-accent/20 border border-accent/30' : 'bg-white/5 border border-white/5 hover:bg-white/10'
+                }`}>
+                <div className={`w-8 h-8 rounded-full flex items-center justify-center ${
+                  i === currentIndex ? 'bg-accent' : 'bg-white/10'
+                }`}>
+                  {i === currentIndex && playing
+                    ? <Pause size={14} className="text-white" />
+                    : <Play size={14} className="text-white ml-0.5" />}
+                </div>
+                <div className="text-left">
+                  <p className={`text-xs font-medium ${i === currentIndex ? 'text-accent' : 'text-white/70'}`}>{t.title}</p>
+                  <p className="text-[10px] text-white/40">{t.artist}</p>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="mt-auto pb-10 w-full">
           <div className="bg-white/10 backdrop-blur-xl rounded-2xl p-4 border border-white/10">
             <div className="flex items-center gap-3">
@@ -1402,12 +1836,56 @@ function MusicPlayerScreen({ nav }: { nav: Nav }) {
                 <Smile size={18} className="text-amber-400" />
               </div>
               <div className="flex-1">
-                <p className="text-white text-xs font-medium">AI is monitoring your mood</p>
-                <p className="text-white/40 text-[10px]">Music will adjust based on your alertness</p>
+                <p className="text-white text-xs font-medium">Stay Alert Music</p>
+                <p className="text-white/40 text-[10px]">Ambient sounds to keep you focused while driving</p>
               </div>
               <div className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
             </div>
           </div>
+        </div>
+      </div>
+    </motion.div>
+  )
+}
+
+/* ============================================================
+   LEGAL SCREENS (Privacy Policy / Terms of Service)
+============================================================ */
+function LegalScreen({ nav, type }: { nav: Nav; type: 'privacy' | 'terms' }) {
+  const isPrivacy = type === 'privacy'
+  const title = isPrivacy ? 'Privacy Policy' : 'Terms of Service'
+  const sections = isPrivacy ? [
+    { heading: 'Data Collection', body: 'SAFORA collects camera data for drowsiness detection (processed locally on your device), GPS location for trip tracking and speed monitoring, and account information you provide during registration.' },
+    { heading: 'Data Usage', body: 'Your data is used solely to provide safety features: drowsiness alerts, speed monitoring, trip tracking, and emergency notifications. Camera frames are processed in real-time and never stored permanently.' },
+    { heading: 'Data Storage', body: 'Account data, trip history, and emergency contacts are stored securely in our database. Profile images are stored via Cloudinary. Location data is only stored during active trips.' },
+    { heading: 'Data Sharing', body: 'We do not sell your data. Location data is shared with your emergency contacts only when you explicitly enable location sharing or trigger an SOS alert.' },
+    { heading: 'Your Rights', body: 'You can view, edit, or delete your account data at any time from the Profile and Settings screens. Deleting your account removes all associated data permanently.' },
+    { heading: 'Contact', body: 'For privacy-related concerns, please contact us through the Help & Support section of the app.' },
+  ] : [
+    { heading: 'Acceptance', body: 'By using SAFORA, you agree to these terms. SAFORA is a safety-assistance tool and should not be relied upon as the sole means of ensuring driving safety.' },
+    { heading: 'Service Description', body: 'SAFORA provides AI-powered driver monitoring, trip tracking, speed alerts, and emergency contact notification features. Features may vary based on device capabilities and internet connectivity.' },
+    { heading: 'User Responsibility', body: 'You are responsible for maintaining safe driving practices at all times. SAFORA is an aid, not a replacement for attentive driving. Always follow local traffic laws and regulations.' },
+    { heading: 'Limitations', body: 'AI-based detection (drowsiness, distraction) is not 100% accurate. Speed readings depend on GPS accuracy. Emergency features require internet connectivity and properly configured contacts.' },
+    { heading: 'Account', body: 'You are responsible for maintaining the security of your account credentials. You must provide accurate information during registration.' },
+    { heading: 'Modifications', body: 'We may update these terms as the app evolves. Continued use after changes constitutes acceptance of the new terms.' },
+  ]
+
+  return (
+    <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }}
+      className="flex-1 bg-safora-screen flex flex-col relative">
+      <div className="flex-1 flex flex-col px-6 pt-6 pb-24 overflow-y-auto">
+        <button onClick={() => nav('about')} className="flex items-center gap-1 text-safora-500 text-sm mb-6 hover:text-safora-700 transition-colors w-fit">
+          <ArrowLeft size={16} /> About
+        </button>
+        <h2 className="text-xl font-bold text-safora-800 mb-2" style={{ fontFamily: 'Poppins, sans-serif' }}>{title}</h2>
+        <p className="text-safora-400 text-xs mb-6">Last updated: March 2026</p>
+        <div className="space-y-5">
+          {sections.map((s, i) => (
+            <div key={i}>
+              <h3 className="text-sm font-semibold text-safora-700 mb-1.5">{i + 1}. {s.heading}</h3>
+              <p className="text-xs text-safora-500 leading-relaxed">{s.body}</p>
+            </div>
+          ))}
         </div>
       </div>
     </motion.div>

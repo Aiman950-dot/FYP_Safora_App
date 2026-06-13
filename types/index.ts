@@ -69,6 +69,7 @@ export interface IUserSettings {
   emergencyCall: boolean
   language: string
   locationSharing: boolean
+  speedLimit: number
 }
 
 export interface ApiResponse<T = unknown> {

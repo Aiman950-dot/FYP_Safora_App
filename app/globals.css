@@ -48,6 +48,20 @@ html, body {
   background: white;
 }
 
+/* Screen containers must constrain height for scroll to work */
+.fullscreen-app > div {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* flex-1 children must allow shrink so overflow-y-auto kicks in */
+.fullscreen-app .flex-1 {
+  min-height: 0;
+}
+
 @media (min-width: 481px) {
   body {
     background: #111827;
@@ -71,20 +85,34 @@ html, body {
 }
 
 /* Mobile touch scrolling fix - critical for PWA standalone mode */
-.overflow-y-auto {
-  overflow-y: scroll !important;
+.overflow-y-auto,
+[class*="overflow-y-auto"] {
+  overflow-y: auto !important;
   -webkit-overflow-scrolling: touch !important;
   overscroll-behavior-y: contain;
+  min-height: 0;
+  flex-shrink: 1;
 }
 
-/* Allow touch scrolling everywhere inside the app */
-.fullscreen-app * {
+/* Allow touch scrolling on actual scroll containers only.
+   The previous `.fullscreen-app *` rule applied touch-action to every
+   element, which on some Android GPUs promoted thousands of nodes to
+   their own compositor layers and caused pixel corruption around
+   translucent / blurred surfaces. */
+.fullscreen-app .overflow-y-auto,
+.fullscreen-app [class*="overflow-y-auto"] {
   touch-action: pan-y pan-x;
 }
 
+/* Scrollable screen content areas */
+.fullscreen-app .pb-24 {
+  padding-bottom: 6rem;
+}
+
 @media (display-mode: standalone) {
-  .overflow-y-auto {
-    overflow-y: scroll !important;
+  .overflow-y-auto,
+  [class*="overflow-y-auto"] {
+    overflow-y: auto !important;
     -webkit-overflow-scrolling: touch !important;
   }
 }

@@ -1,7 +1,7 @@
 {
   "name": "SAFORA - Road Safety",
   "short_name": "SAFORA",
-  "description": "AI-powered road safety companion - Made by Aiman",
+  "description": "AI-powered road safety companion",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0A3D4C",
@@ -9,10 +9,16 @@
   "orientation": "portrait",
   "icons": [
     {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any"
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
     }
   ]
 }

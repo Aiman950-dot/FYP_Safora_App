@@ -29,8 +29,9 @@ export async function GET() {
     })
 
     const allTimeTrips = await Trip.countDocuments({ userId: user.id, status: 'completed' })
+    const mongoose = (await import('mongoose')).default
     const allTimeDistance = await Trip.aggregate([
-      { $match: { userId: user.id, status: 'completed' } },
+      { $match: { userId: new mongoose.Types.ObjectId(user.id), status: 'completed' } },
       { $group: { _id: null, total: { $sum: '$distance' } } },
     ])
 

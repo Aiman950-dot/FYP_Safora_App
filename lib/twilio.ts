@@ -14,15 +14,26 @@ const twilioPhone = process.env.TWILIO_PHONE_NUMBER
 
 let twilioClient: any = null
 
+function isConfigured() {
+  return Boolean(
+    accountSid &&
+      authToken &&
+      twilioPhone &&
+      accountSid !== 'your-twilio-sid' &&
+      authToken !== 'your-twilio-auth-token' &&
+      twilioPhone !== '+1234567890',
+  )
+}
+
 async function getTwilioClient() {
-  if (!accountSid || !authToken || accountSid === 'your-twilio-sid') return null
+  if (!isConfigured()) return null
   if (twilioClient) return twilioClient
   try {
-    // Dynamic require to avoid webpack bundling
-    const mod = await eval("import('twilio')")
-    twilioClient = mod.default(accountSid, authToken)
+    const { default: twilio } = await import('twilio')
+    twilioClient = twilio(accountSid, authToken)
     return twilioClient
-  } catch {
+  } catch (error) {
+    console.error('Twilio client init failed (is the `twilio` package installed?):', error)
     return null
   }
 }

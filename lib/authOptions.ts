@@ -22,6 +22,11 @@ export const authOptions: AuthOptions = {
         const isValid = await bcrypt.compare(credentials.password, user.password)
         if (!isValid) return null
 
+        // Block sign-in until the email has been verified via OTP.
+        if (!user.isVerified) {
+          throw new Error('EMAIL_NOT_VERIFIED')
+        }
+
         return {
           id: user._id.toString(),
           name: user.name,

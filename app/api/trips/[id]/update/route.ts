@@ -22,9 +22,13 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
       if (value !== undefined) updateData[key] = value
     })
 
+    const MAX_TRIP_LOCATIONS = 500
     const pushData: Record<string, unknown> = {}
     if (location) {
-      pushData.locations = { ...location, timestamp: new Date() }
+      pushData.locations = {
+        $each: [{ ...location, timestamp: new Date() }],
+        $slice: -MAX_TRIP_LOCATIONS,
+      }
     }
 
     const trip = await Trip.findOneAndUpdate(
@@ -33,7 +37,7 @@ export async function PUT(req: NextRequest, { params }: { params: { id: string }
         ...(Object.keys(updateData).length > 0 ? { $set: updateData } : {}),
         ...(Object.keys(pushData).length > 0 ? { $push: pushData } : {}),
       },
-      { new: true }
+      { returnDocument: 'after' }
     )
 
     if (!trip) {

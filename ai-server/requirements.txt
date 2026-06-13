@@ -1,6 +1,13 @@
 fastapi
-uvicorn
-ultralytics
-opencv-python-headless
+uvicorn[standard]
+pydantic
 numpy
+opencv-python-headless
+pillow
 python-multipart
+python-dotenv
+ultralytics
+tensorflow
+keras
+h5py
+scikit-learn

@@ -29,6 +29,14 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     }
 
     await connectDB()
+
+    // Verify trip exists and belongs to user
+    const Trip = (await import('@/lib/models/Trip')).default
+    const trip = await Trip.findOne({ _id: params.id, userId: user.id })
+    if (!trip) {
+      return NextResponse.json({ success: false, error: 'Trip not found' }, { status: 404 })
+    }
+
     const event = await TripEvent.create({
       ...parsed.data,
       tripId: params.id,
