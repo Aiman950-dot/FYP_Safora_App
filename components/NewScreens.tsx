@@ -1592,6 +1592,13 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onCancelTrip, onT
     confidence: 0,
   })
 
+  // Drowsy (sleeping) escalation: warn first, then count down to an automatic
+  // emergency call if the driver stays unresponsive. Two-stage, time-based.
+  const WARN_UP_SEC = 5          // pure-warning phase before the countdown starts
+  const CALL_COUNTDOWN_SEC = 20  // countdown to the emergency call
+  const [callCountdown, setCallCountdown] = useState<number | null>(null) // null = not counting yet
+  const escIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
   // Configurable via NEXT_PUBLIC_AI_SERVER_URL; otherwise localhost in dev, hosted demo in prod.
   const AI_SERVER =
     process.env.NEXT_PUBLIC_AI_SERVER_URL ||
@@ -1775,6 +1782,38 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onCancelTrip, onT
     }
   }, [alertState, showAlert]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Drowsy (sleeping) escalation — Stage 1: warn for WARN_UP_SEC, then Stage 2:
+  // a CALL_COUNTDOWN_SEC countdown to an automatic emergency call. Dismissing the
+  // alert or returning to safe driving (alertState → 'none') cancels it.
+  useEffect(() => {
+    const clear = () => {
+      if (escIntervalRef.current) { clearInterval(escIntervalRef.current); escIntervalRef.current = null }
+    }
+    if (alertState !== 'drowsy' || !showAlert) {
+      clear()
+      setCallCountdown(null)
+      return
+    }
+    setCallCountdown(null) // Stage 1: warn-up (no countdown shown yet)
+    const warmup = setTimeout(() => {
+      let left = CALL_COUNTDOWN_SEC
+      setCallCountdown(left)
+      escIntervalRef.current = setInterval(() => {
+        left -= 1
+        if (left <= 0) {
+          clear()
+          setCallCountdown(0)
+          // Unresponsive sleeping driver → place the emergency call.
+          // The emergency-call screen fires the call (forceCall) on mount.
+          nav('emergency-call')
+        } else {
+          setCallCountdown(left)
+        }
+      }, 1000)
+    }, WARN_UP_SEC * 1000)
+    return () => { clearTimeout(warmup); clear() }
+  }, [alertState, showAlert]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // Play alert sound (respects sound setting)
   useEffect(() => {
     if (showAlert && alertState !== 'none' && notifSettings?.sound !== false) {
@@ -1953,9 +1992,23 @@ export function MonitoringScreen({ nav, activeTrip, onEndTrip, onCancelTrip, onT
               {alertState === 'drunk'
                 ? 'Drunk driving detected! Emergency contacts will be notified in 5 seconds.'
                 : alertState === 'drowsy'
-                  ? 'You appear tired. Please take a break for your safety.'
+                  ? (callCountdown === null
+                    ? 'You appear tired. Please take a break for your safety.'
+                    : 'No response detected — calling your emergency contact.')
                   : 'Please keep your eyes on the road!'}
             </p>
+
+            {alertState === 'drowsy' && callCountdown !== null && (
+              <div className="w-full mb-6">
+                <p className="text-white text-xl font-black mb-2">📞 Emergency call in {callCountdown}s</p>
+                <div className="h-1.5 bg-white/30 rounded-full overflow-hidden self-stretch">
+                  <div
+                    className="h-full bg-white rounded-full transition-all duration-1000 ease-linear"
+                    style={{ width: `${(callCountdown / CALL_COUNTDOWN_SEC) * 100}%` }}
+                  />
+                </div>
+              </div>
+            )}
 
             {alertState === 'drunk' && (
               <motion.div

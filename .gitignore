@@ -27,5 +27,13 @@ Thumbs.db
 # python
 ai-server/__pycache__/
 ai-server/*.pyc
+**/__pycache__/
+*.pyc
 venv/
+.venv/
 .env*.local
+
+# streamlit secrets + runtime artifacts (never commit real secrets)
+**/.streamlit/secrets.toml
+ai-server/streamlit_monitor/emergency_contact.json
+ai-server/streamlit_monitor/_uploaded_video

@@ -1,0 +1,9 @@
+streamlit
+streamlit-autorefresh
+ultralytics
+torch
+opencv-python
+numpy
+joblib
+scikit-learn
+twilio

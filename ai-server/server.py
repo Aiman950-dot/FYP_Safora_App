@@ -30,7 +30,7 @@ from ultralytics import YOLO
 MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "driver_training")
 
 if MODEL_TYPE == "YOLO":
-    DEFAULT_PATH = os.path.join(MODEL_DIR, "saved_models", "driver_behavior_4class_model.pt")
+    DEFAULT_PATH = os.path.join(MODEL_DIR, "saved_models", "driver_behavior_6class_best.pt")
 else:
     DEFAULT_PATH = os.path.join(MODEL_DIR, "saved_models", "lstm_driver_45frames.h5")
 
@@ -38,13 +38,38 @@ MODEL_PATH = os.environ.get("MODEL_PATH", DEFAULT_PATH)
 ALLOWED_ORIGINS = os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",")
 
 # ── 3. State & Models ───────────────────────────────────────────────────────
-CLASS_NAMES = {0: "drowsy", 1: "distraction", 2: "drunk", 3: "normal"}
-CLASS_MOODS = {
-    "drowsy": {"mood": "Tired", "emoji": "😴", "alertness": "Low"},
-    "distraction": {"mood": "Distracted", "emoji": "📱", "alertness": "Low"},
-    "drunk": {"mood": "Impaired", "emoji": "⚠️", "alertness": "Critical"},
-    "normal": {"mood": "Alert", "emoji": "😊", "alertness": "High"},
+# Native classes of the DMD 6-class YOLO model (driver_behavior_6class_best.pt).
+CLASS_NAMES = {
+    0: "DangerousDriving",
+    1: "Distracted",
+    2: "Drinking",
+    3: "SafeDriving",
+    4: "SleepyDriving",
+    5: "Yawn",
 }
+
+# Each model class maps to the legacy alert keyword the frontend already keys on
+# (see MonitoringScreen: 'drunk' | 'drowsy' | 'distraction' | 'normal'). This keeps
+# the richer 6-class model fully usable without changing the web app's alert logic.
+ALERT_KEYWORD = {
+    "SafeDriving": "normal",
+    "Distracted": "distraction",
+    "DangerousDriving": "distraction",  # reckless → surface as a distraction alert
+    "Drinking": "drunk",                # impaired → critical, immediate-SOS path
+    "SleepyDriving": "drowsy",
+    "Yawn": "drowsy",                   # yawning is an early drowsiness signal
+}
+
+# Display mood per native class.
+CLASS_MOODS = {
+    "DangerousDriving": {"mood": "Reckless", "emoji": "⚠️", "alertness": "Critical"},
+    "Distracted":       {"mood": "Distracted", "emoji": "📱", "alertness": "Low"},
+    "Drinking":         {"mood": "Impaired", "emoji": "🍺", "alertness": "Critical"},
+    "SafeDriving":      {"mood": "Alert", "emoji": "😊", "alertness": "High"},
+    "SleepyDriving":    {"mood": "Tired", "emoji": "😴", "alertness": "Low"},
+    "Yawn":             {"mood": "Yawning", "emoji": "🥱", "alertness": "Medium"},
+}
+DEFAULT_MOOD = CLASS_MOODS["SafeDriving"]
 
 ai_model = None
 LSTM_FRAME_COUNT = 45
@@ -75,7 +100,7 @@ def run_yolo_inference(img: np.ndarray):
     
     results = ai_model(img, imgsz=320, conf=0.5, verbose=False)
     all_detections = []
-    best_class, best_conf = "normal", 0.0
+    best_class, best_conf = "SafeDriving", 0.0
 
     for r in results:
         if r.boxes:
@@ -175,15 +200,16 @@ async def predict(req: FrameRequest):
                 return PredictionResponse(success=False, prediction="normal", confidence=0, mood="Warming up...", emoji="⏳", alertness="--", eyes="--", all_detections=[])
 
         best_class, best_conf, detections = res
-        mood_cfg = CLASS_MOODS.get(best_class, CLASS_MOODS["normal"])
-        
+        mood_cfg = CLASS_MOODS.get(best_class, DEFAULT_MOOD)
+
         # Eye state logic
         eyes = "Open"
-        if best_class == "drowsy" and best_conf > 0.7: eyes = "Closing"
-        elif best_class == "drunk": eyes = "Impaired"
+        if best_class in ("SleepyDriving", "Yawn") and best_conf > 0.7: eyes = "Closing"
+        elif best_class == "Drinking": eyes = "Impaired"
 
+        # `prediction` is the legacy keyword the web app's alert logic keys on.
         return PredictionResponse(
-            success=True, prediction=best_class, confidence=round(best_conf * 100, 1),
+            success=True, prediction=ALERT_KEYWORD.get(best_class, "normal"), confidence=round(best_conf * 100, 1),
             mood=mood_cfg["mood"], emoji=mood_cfg["emoji"], alertness=mood_cfg["alertness"],
             eyes=eyes, all_detections=detections
         )

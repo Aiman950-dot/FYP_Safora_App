@@ -28,6 +28,14 @@ export async function connectDB() {
   if (!cached.promise) {
     cached.promise = mongoose.connect(MONGODB_URI, {
       bufferCommands: false,
+      // Fail fast on connectivity issues (e.g. IP not allowlisted) instead of
+      // hanging for the 30s default before surfacing an error.
+      serverSelectionTimeoutMS: 5000,
+    }).catch((err) => {
+      // Don't cache a rejected promise — otherwise every later request reuses
+      // the same failure and never retries the connection.
+      cached.promise = null
+      throw err
     })
   }
 

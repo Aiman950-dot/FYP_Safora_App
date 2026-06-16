@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { motion } from 'framer-motion'
-import { useSession, signOut } from 'next-auth/react'
+import { useSession, signOut, signIn } from 'next-auth/react'
 import {
   Mail, Lock, User, Eye, EyeOff, Phone, Plus, Edit3, Trash2,
   MapPin, Camera, AlertTriangle, Music, Smile, Mic, Video,
@@ -332,8 +332,8 @@ export default function SaforaApp() {
   }
 
   // Emergency handlers
-  const handleTriggerSOS = async () => {
-    const res = await post('/api/emergency/trigger', {})
+  const handleTriggerSOS = async (opts?: { forceCall?: boolean; forceAlert?: boolean }) => {
+    const res = await post('/api/emergency/trigger', opts ?? {})
     if (!res.success) {
       // Surface the failure to the user instead of silently "succeeding".
       // 0-contacts is the common case — bounce them to the contact list.
@@ -462,7 +462,7 @@ const pageAnim = {
 function SocialButtons() {
   return (
     <div className="flex gap-4">
-      <button className="w-11 h-11 rounded-full bg-white shadow-md flex items-center justify-center hover:shadow-lg transition-shadow border border-gray-100">
+      <button onClick={() => signIn('google', { callbackUrl: '/' })} className="w-11 h-11 rounded-full bg-white shadow-md flex items-center justify-center hover:shadow-lg transition-shadow border border-gray-100">
         <svg width="20" height="20" viewBox="0 0 24 24"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 01-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z" fill="#4285F4"/><path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/><path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/><path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/></svg>
       </button>
       <button className="w-11 h-11 rounded-full bg-white shadow-md flex items-center justify-center hover:shadow-lg transition-shadow border border-gray-100">
@@ -1170,9 +1170,10 @@ function AlertScreen({ nav }: { nav: Nav }) {
 /* ============================================================
    EMERGENCY CALL — wired to emergency API
 ============================================================ */
-function EmergencyCallScreen({ nav, onTriggerSOS, contacts }: { nav: Nav; onTriggerSOS: () => void; contacts: IEmergencyContact[] }) {
+function EmergencyCallScreen({ nav, onTriggerSOS, contacts }: { nav: Nav; onTriggerSOS: (opts?: { forceCall?: boolean; forceAlert?: boolean }) => void; contacts: IEmergencyContact[] }) {
   useEffect(() => {
-    onTriggerSOS()
+    // Explicit call action — force a real voice call regardless of the background toggle.
+    onTriggerSOS({ forceCall: true })
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const primaryContact = contacts[0]
@@ -1353,7 +1354,7 @@ function SettingsScreen({ nav, userProfile, onLogout, onDeleteAccount }: { nav: 
         {/* Grouped menu */}
         {groups.map((group) => (
           <div key={group.title} className="mb-5">
-            <p className="text-safora-400 text-[11px] font-semibold tracking-[0.16em] uppercase mb-2.5 px-1">{group.title}</p>
+            <p className="text-safora-600 text-[11px] font-semibold tracking-[0.16em] uppercase mb-2.5 px-1">{group.title}</p>
             <div className="bg-white rounded-2xl border border-safora-100 shadow-sm overflow-hidden divide-y divide-safora-50">
               {group.items.map((item) => {
                 const delay = idx * 0.05; idx += 1
